@@ -34,6 +34,7 @@ public final class Memory {
         public boolean replant, autoArmor = true;
         public int[] areaMin, areaMax, fishSpot;
         public List<int[]> placed = new ArrayList<>();
+        public List<int[]> scaffold = new ArrayList<>();
     }
 
     public static int[] pack(BlockPos p) { return new int[]{p.getX(), p.getY(), p.getZ()}; }

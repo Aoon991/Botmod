@@ -143,6 +143,39 @@ public final class Tools {
         return true;
     }
 
+    /** Cầm cuốc: lấy trong túi, trong kho, hoặc tự chế (2 vật liệu + 2 gậy). */
+    static boolean equipHoe(BotPlayer bot) {
+        Predicate<ItemStack> good = s -> s.is(ItemTags.HOES) && healthy(s);
+        if (count(bot, good) == 0 && !Storage.fetch(bot, good, 1)) {
+            need(bot, s -> s.is(Items.STICK), 2);
+            if (count(bot, s -> s.is(Items.STICK)) < 2) {
+                if (!ensurePlanks(bot, 2)) return false;
+                take(bot, s -> s.is(ItemTags.PLANKS), 2);
+                give(bot, new ItemStack(Items.STICK, 4));
+            }
+            need(bot, s -> s.is(Items.IRON_INGOT), 2);
+            if (count(bot, s -> s.is(Items.IRON_INGOT)) >= 2) {
+                take(bot, s -> s.is(Items.IRON_INGOT), 2);
+                give(bot, new ItemStack(Items.IRON_HOE));
+            } else {
+                need(bot, s -> s.is(ItemTags.STONE_TOOL_MATERIALS), 2);
+                if (count(bot, s -> s.is(ItemTags.STONE_TOOL_MATERIALS)) >= 2) {
+                    take(bot, s -> s.is(ItemTags.STONE_TOOL_MATERIALS), 2);
+                    give(bot, new ItemStack(Items.STONE_HOE));
+                } else {
+                    if (!ensurePlanks(bot, 2)) return false;
+                    take(bot, s -> s.is(ItemTags.PLANKS), 2);
+                    give(bot, new ItemStack(Items.WOODEN_HOE));
+                }
+            }
+        }
+        var items = bot.getInventory().getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (good.test(items.get(i))) { hold(bot, i); return true; }
+        }
+        return false;
+    }
+
     private static boolean craft(BotPlayer bot, TagKey<Item> kind, BlockState state) {
         int heads = kind == ItemTags.SHOVELS ? 1 : 3;
         // Bàn chế tạo: chế một lần rồi bot mang theo

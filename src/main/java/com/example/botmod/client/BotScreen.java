@@ -18,7 +18,7 @@ import java.util.function.Supplier;
 
 /** Bảng điều khiển. Chỉ dùng nút, ô nhập và dòng chữ có sẵn của game. */
 public class BotScreen extends Screen {
-    private static final String[] TABS = {"Bot", "Khu vực", "Công việc", "Túi đồ", "Kho"};
+    private static final String[] TABS = {"Bot", "Khu vực", "Nghề", "Túi đồ", "Kho"};
     private static BotScreen current;
     private static Net.Snapshot data = new Net.Snapshot("", List.of(), new Net.Page(List.of(), 0, 1, true));
     private static int tab = 0;
@@ -31,7 +31,7 @@ public class BotScreen extends Screen {
     private final List<Label> labels = new ArrayList<>();
     private final EditBox[] coordBoxes = new EditBox[6];
     private int left, ticks;
-    private Button replantButton, armorButton, pickupButton;
+    private Button armorButton, pickupButton, expButton;
     private final List<Button[]> rowButtons = new ArrayList<>();
     private static String itemKey = "", query = "", takeAmount = "64";
     private static int stockPage = 0, workPage = 0;
@@ -94,14 +94,8 @@ public class BotScreen extends Screen {
     }
 
     private void refresh() {
-        if (replantButton != null) {
-            replantButton.setMessage(Component.literal(bot() != null && bot().replant() ? "Trồng lại cây: BẬT" : "Trồng lại cây: TẮT"));
-        }
-        if (pickupButton != null) {
-            pickupButton.setMessage(Component.literal(data.stock().autoPickup() ? "Tự hút: BẬT" : "Tự hút: TẮT"));
-        }
-        for (int i = 0; i < rowButtons.size(); i++) {
-            for (Button b : rowButtons.get(i)) b.active = i < data.stock().rows().size();
+        if (expButton != null) {
+            expButton.setMessage(Component.literal("Lấy EXP (cấp " + (bot() == null ? 0 : bot().xp()) + ")"));
         }
         if (armorButton != null) {
             armorButton.setMessage(Component.literal(bot() != null && bot().autoArmor() ? "Tháo giáp" : "Tự mặc giáp"));
@@ -117,7 +111,7 @@ public class BotScreen extends Screen {
     protected void init() {
         current = this;
         labels.clear();
-        replantButton = null;
+        expButton = null;
         pickupButton = null;
         rowButtons.clear();
         armorButton = null;
@@ -198,6 +192,7 @@ public class BotScreen extends Screen {
         field(0, 104, b -> "Việc: " + b.job());
         field(0, 116, b -> "Máu: " + b.hp() + "   Đói: " + b.food() + "/20");
         field(0, 128, b -> "Vị trí: " + b.pos());
+        expButton = button("Lấy EXP", 200, 118, 110, () -> act("layexp", ""));
         field(0, 145, b -> "Giáp: " + b.armor() + " điểm");
         armorButton = button("Tự mặc giáp", 200, 140, 110, () -> act("giap", ""));
         for (int i = 0; i < 5; i++) {
@@ -236,54 +231,59 @@ public class BotScreen extends Screen {
 
     private void workTab() {
         field(0, 55, b -> "Đang làm: " + b.job());
-        button("Dừng việc", 230, 50, 80, () -> act("dung", ""));
-        String[] groups = {"Thu thập", "Đào quặng", "Khối riêng", "Việc khác"};
-        for (int i = 0; i < groups.length; i++) {
+        button("Nghỉ việc", 230, 50, 80, () -> act("dung", ""));
+        String[] jobs = {"Tiều Phu", "Ngư Dân", "Nông Dân", "Thợ Mỏ"};
+        for (int i = 0; i < jobs.length; i++) {
             int g = i;
-            button(groups[i], i * 78, 74, 76, () -> { workPage = g; rebuildWidgets(); }).active = i != workPage;
-        }
-        if (workPage < 3) {
-            text(0, 101, "Số lượng:");
-            EditBox number = box(60, 96, 60, amount, "Số lượng", v -> amount = v);
-            String[] quick = {"16", "64", "256", "1000"};
-            for (int i = 0; i < quick.length; i++) {
-                String q = quick[i];
-                button(q, 130 + i * 45, 96, 43, () -> number.setValue(q));
-            }
+            button(jobs[i], i * 78, 74, 76, () -> { workPage = g; rebuildWidgets(); }).active = i != workPage;
         }
         switch (workPage) {
             case 0 -> {
-                String[][] gather = {{"Chặt gỗ", "go"}, {"Lấy đá", "da"}, {"Lấy đất", "dat"}, {"Lấy cát", "cat"}};
-                for (int i = 0; i < gather.length; i++) {
-                    String id = gather[i][1];
-                    button(gather[i][0], (i % 2) * 157, 122 + (i / 2) * 22, 153, () -> act("thuthap", id + " " + count()));
-                }
-                replantButton = button("Trồng lại cây: TẮT", 0, 172, 310, () -> act("trongcay", ""));
+                text(0, 102, "Chặt gỗ trong khu vực và trồng lại khi có mầm.");
+                text(0, 114, "Hết cây thì chờ cây mọc rồi làm tiếp.");
+                button("Làm Tiều Phu", 0, 130, 310, () -> act("tieuphu", ""));
+                field(0, 160, b -> "Khu vực: " + b.area());
             }
             case 1 -> {
-                String[][] ores = {{"Than", "than"}, {"Sắt", "sat"}, {"Đồng", "dong"}, {"Vàng", "vang"},
-                        {"Kim cương", "kimcuong"}, {"Redstone", "redstone"}, {"Lapis", "lapis"},
-                        {"Ngọc lục bảo", "ngocluc"}, {"Mọi loại quặng", "tatca"}};
-                for (int i = 0; i < ores.length; i++) {
-                    String id = ores[i][1];
-                    button(ores[i][0], (i % 3) * 104, 122 + (i / 3) * 22, 102, () -> act("dao", id + " " + count()));
-                }
+                text(0, 102, "Đưa bot đến sát mép nước trước.");
+                button("Làm Ngư Dân", 0, 130, 310, () -> act("cauca", ""));
             }
             case 2 -> {
-                box(0, 122, 224, blocks, "Tên khối", v -> blocks = v).setHint(Component.literal("Tên khối: oak_log stone"));
-                button("Khai thác", 228, 122, 82, () -> {
-                    if (!blocks.isBlank()) act("khaithac", blocks.trim() + " " + count());
-                });
-                button("Khai thác loại khối tôi đang nhìn", 0, 146, 310, () -> act("khaithac", "nhin " + count()));
+                text(0, 102, "Đặt khu vực gồm cả lớp đất và lớp cây phía trên.");
+                text(0, 114, "Kho chung cần: hạt giống, xô nước, cuốc (hoặc vật liệu).");
+                button("Làm Nông Dân", 0, 130, 310, () -> act("nongdan", ""));
+                field(0, 160, b -> "Khu vực: " + b.area());
             }
-            default -> {
-                button("Đào hết khu vực", 0, 100, 310, () -> act("daohet", ""));
-                text(0, 122, "Đào mọi khối trong khu vực, kể cả khối đã xây.");
-                button("Câu cá", 0, 140, 310, () -> act("cauca", ""));
-                text(0, 162, "Đưa bot đến sát mép nước trước khi câu.");
-            }
+            default -> minerTab();
         }
-        field(0, 200, b -> "Khu vực: " + b.area());
+    }
+
+    private void minerTab() {
+        text(0, 101, "Số lượng:");
+        EditBox number = box(60, 96, 60, amount, "Số lượng", v -> amount = v);
+        String[] quick = {"16", "64", "256", "1000"};
+        for (int i = 0; i < quick.length; i++) {
+            String q = quick[i];
+            button(q, 130 + i * 45, 96, 43, () -> number.setValue(q));
+        }
+        String[][] ores = {{"Than", "than"}, {"Sắt", "sat"}, {"Đồng", "dong"}, {"Vàng", "vang"},
+                {"Kim cương", "kimcuong"}, {"Redstone", "redstone"}, {"Lapis", "lapis"},
+                {"Ngọc lục bảo", "ngocluc"}, {"Mọi loại quặng", "tatca"}};
+        for (int i = 0; i < ores.length; i++) {
+            String id = ores[i][1];
+            button(ores[i][0], (i % 3) * 104, 118 + (i / 3) * 20, 102, () -> act("dao", id + " " + count()));
+        }
+        String[][] other = {{"Lấy đá", "da"}, {"Lấy đất", "dat"}, {"Lấy cát", "cat"}};
+        for (int i = 0; i < other.length; i++) {
+            String id = other[i][1];
+            button(other[i][0], i * 78, 180, 76, () -> act("thuthap", id + " " + count()));
+        }
+        button("Đào hết", 234, 180, 76, () -> act("daohet", ""));
+        box(0, 202, 150, blocks, "Tên khối", v -> blocks = v).setHint(Component.literal("Tên khối: stone"));
+        button("Khai thác", 154, 202, 66, () -> {
+            if (!blocks.isBlank()) act("khaithac", blocks.trim() + " " + count());
+        });
+        button("Khối đang nhìn", 224, 202, 86, () -> act("khaithac", "nhin " + count()));
     }
 
     private static String count() { return amount.trim().matches("\\d{1,5}") ? amount.trim() : "64"; }

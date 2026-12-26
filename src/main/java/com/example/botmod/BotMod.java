@@ -248,6 +248,15 @@ public class BotMod implements ModInitializer {
                 reply(me, "Trồng lại cây: " + (b.brain.replant ? "BẬT" : "TẮT"));
             }
             case "khaithac" -> mineBlocks(me, b, a);
+            case "tieuphu" -> {
+                if (b.brain.area == null) reply(me, "Hãy đặt khu vực rừng trước");
+                else { b.brain.startLumber(); b.brain.order = "tieuphu"; reply(me, "Tiều Phu bắt đầu làm việc"); }
+            }
+            case "nongdan" -> {
+                if (b.brain.area == null) reply(me, "Hãy đặt khu vực ruộng trước");
+                else { b.brain.startFarm(); b.brain.order = "nongdan"; reply(me, "Nông Dân bắt đầu làm việc"); }
+            }
+            case "layexp" -> giveExp(me, b);
             case "tui" -> {
                 StringBuilder out = new StringBuilder("Túi đồ:");
                 for (ItemStack s : b.getInventory().getNonEquipmentItems()) {
@@ -269,13 +278,29 @@ public class BotMod implements ModInitializer {
             bots.add(new Net.Info(name, b.brain.job, (int) b.getHealth(), b.getFoodData().getFoodLevel(),
                     b.blockPosition().toShortString(),
                     area == null ? "chưa đặt" : area.min().toShortString() + " -> " + area.max().toShortString(),
-                    b.brain.replant, b.getArmorValue(), b.brain.autoArmor));
+                    b.brain.replant, b.getArmorValue(), b.brain.autoArmor, b.experienceLevel));
         });
         Net.Page page = PAGES.getOrDefault(me.getUUID(), new Net.Page(List.of(), 0, 1, true));
         Net.Page stock = new Net.Page(page.rows(), page.page(), page.pages(),
                 !Storage.NO_PICKUP.contains(me.getStringUUID()));
         String json = new Gson().toJson(new Net.Snapshot(LAST.getOrDefault(me.getUUID(), ""), bots, stock));
         ServerPlayNetworking.send(me, new Net.State(json));
+    }
+
+    /** Tổng điểm kinh nghiệm để đạt một cấp (công thức của game). */
+    private static int pointsFor(int level) {
+        if (level <= 16) return level * level + 6 * level;
+        if (level <= 31) return (int) (2.5 * level * level - 40.5 * level + 360);
+        return (int) (4.5 * level * level - 162.5 * level + 2220);
+    }
+
+    private static void giveExp(ServerPlayer me, BotPlayer b) {
+        int points = pointsFor(b.experienceLevel) + Math.round(b.experienceProgress * b.getXpNeededForNextLevel());
+        if (points <= 0) { reply(me, "Bot chưa có EXP"); return; }
+        b.setExperienceLevels(0);
+        b.setExperiencePoints(0);
+        me.giveExperiencePoints(points);
+        reply(me, "Đã nhận " + points + " điểm EXP từ bot");
     }
 
     private static BlockPos pos(String[] a, int i) {
@@ -399,6 +424,7 @@ public class BotMod implements ModInitializer {
                 m.areaMax = Memory.pack(area.max());
             }
             b.brain.placed.forEach(p -> m.placed.add(Memory.pack(p)));
+            b.brain.scaffold.forEach(p -> m.scaffold.add(Memory.pack(p)));
             saved.bots.add(m);
         });
         Memory.write(server, saved);
@@ -421,6 +447,7 @@ public class BotMod implements ModInitializer {
             }
             if (m.order != null) resumeOrder(b, m);
             m.placed.forEach(p -> b.brain.placed.add(Memory.unpack(p)));
+            m.scaffold.forEach(p -> b.brain.scaffold.add(Memory.unpack(p)));
         }
     }
 
@@ -435,6 +462,8 @@ public class BotMod implements ModInitializer {
             }
             case "daohet" -> b.brain.startAll();
             case "cauca" -> b.brain.startFishing();
+            case "tieuphu" -> b.brain.startLumber();
+            case "nongdan" -> b.brain.startFarm();
             default -> { return; }
         }
         b.brain.order = m.order;

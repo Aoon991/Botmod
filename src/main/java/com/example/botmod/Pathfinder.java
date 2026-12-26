@@ -23,6 +23,7 @@ public final class Pathfinder {
     /** Chỉ đào khối tự nhiên, trong khu vực, và khi xử lý được chất lỏng xung quanh. */
     public static boolean diggable(BotPlayer bot, BlockPos p) {
         ServerLevel level = bot.level();
+        if (bot.brain.farming()) return false; // nông dân không đào phá ruộng
         Area area = bot.brain.area;
         if (area == null || !area.contains(level, p) || !level.getFluidState(p).isEmpty()) return false;
         BlockState s = level.getBlockState(p);
@@ -41,6 +42,12 @@ public final class Pathfinder {
     public static List<Step> find(BotPlayer bot, BlockPos target) { return find(bot, target, 4.5); }
 
     public static List<Step> find(BotPlayer bot, BlockPos target, double reach) {
+        List<Step> way = search(bot, target, reach, false); // ưu tiên đường có sẵn
+        if (way != null || bot.brain.farming()) return way;
+        return search(bot, target, reach, true);             // hết cách mới đặt khối
+    }
+
+    private static List<Step> search(BotPlayer bot, BlockPos target, double reach, boolean place) {
         ServerLevel level = bot.level();
         BlockPos start = bot.blockPosition();
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
@@ -56,24 +63,27 @@ public final class Pathfinder {
             }
             for (Direction d : Direction.Plane.HORIZONTAL) {
                 BlockPos side = n.pos().relative(d);
-                add(bot, open, n, side, List.of(side.above(), side), target);
-                add(bot, open, n, side.above(), List.of(n.pos().above(2), side.above(2), side.above()), target);
-                add(bot, open, n, side.below(), List.of(side.above(), side, side.below()), target);
+                add(bot, open, n, side, List.of(side.above(), side), target, place);
+                add(bot, open, n, side.above(), List.of(n.pos().above(2), side.above(2), side.above()), target, place);
+                add(bot, open, n, side.below(), List.of(side.above(), side, side.below()), target, place);
             }
-            add(bot, open, n, n.pos().below(), List.of(n.pos().below()), target);
+            add(bot, open, n, n.pos().below(), List.of(n.pos().below()), target, place);
+            if (place) { // xây cột đi thẳng lên
+                add(bot, open, n, n.pos().above(), List.of(n.pos().above(2), n.pos().above()), target, true);
+            }
         }
         return null;
     }
 
     private static void add(BotPlayer bot, PriorityQueue<Node> open, Node from, BlockPos to,
-                            List<BlockPos> cells, BlockPos target) {
+                            List<BlockPos> cells, BlockPos target, boolean place) {
         ServerLevel level = bot.level();
         if (!level.hasChunkAt(to) || to.getY() <= level.getMinY()) return;
         double cost = 1;
         BlockPos floor = to.below();
         if (level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
             // thiếu chỗ đứng: bắc khối nếu được
-            if (bot.brain.area == null || !bot.brain.area.contains(level, floor)
+            if (!place || bot.brain.area == null || !bot.brain.area.contains(level, floor)
                     || !level.getBlockState(floor).canBeReplaced() || Safety.blocks(bot) == 0) return;
             cost += 3;
         }

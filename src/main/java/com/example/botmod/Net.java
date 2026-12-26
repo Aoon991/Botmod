@@ -28,7 +28,7 @@ public final class Net {
         @Override public CustomPacketPayload.Type<State> type() { return TYPE; }
     }
 
-    public record Info(String name, String job, int hp, int food, String pos, String area, boolean replant, int armor, boolean autoArmor) {}
+    public record Info(String name, String job, int hp, int food, String pos, String area, boolean replant, int armor, boolean autoArmor, int xp) {}
     public record Row(long id, long count) {}
     public record Page(List<Row> rows, int page, int pages, boolean autoPickup) {}
     public record Snapshot(String message, List<Info> bots, Page stock) {}
