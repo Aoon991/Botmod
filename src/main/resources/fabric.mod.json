@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "botmod",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "name": "Bot Mod",
   "environment": "*",
-  "entrypoints": { "main": ["com.example.botmod.BotMod"] },
+  "entrypoints": { "main": ["com.example.botmod.BotMod"], "client": ["com.example.botmod.client.BotClient"] },
   "mixins": ["botmod.mixins.json"],
   "depends": { "fabricloader": ">=0.20.1", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*" }
 }

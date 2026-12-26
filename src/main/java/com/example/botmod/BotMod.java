@@ -1,7 +1,11 @@
 package com.example.botmod;
 
+import com.google.gson.Gson;
 import com.mojang.authlib.GameProfile;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
@@ -16,6 +20,10 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
@@ -58,7 +66,10 @@ public class BotMod implements ModInitializer {
                 Component.literal("[" + bot.getGameProfile().name() + "] " + message), false);
     }
 
+    private static final Map<UUID, String> LAST = new HashMap<>(); // thông báo gần nhất cho bảng điều khiển
+
     private static void reply(ServerPlayer me, String message) {
+        LAST.put(me.getUUID(), message);
         me.sendSystemMessage(Component.literal(message));
     }
 
@@ -71,6 +82,30 @@ public class BotMod implements ModInitializer {
                     remove(bot);
                 } else bot.brain.tick();
             }
+        });
+        PayloadTypeRegistry.serverboundPlay().register(Net.Cmd.TYPE, Net.Cmd.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(Net.State.TYPE, Net.State.CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(Net.Cmd.TYPE, (payload, context) -> {
+            ServerPlayer me = context.player();
+            String line = payload.line().trim();
+            if (!line.equals("state")) {
+                try {
+                    handle(me, ("!bot " + line).split("\\s+"));
+                } catch (NumberFormatException e) {
+                    reply(me, "Số không hợp lệ");
+                }
+            }
+            sendState(me);
+        });
+        // Bấm chuột trái vào bot: mở túi đồ
+        AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+            if (!(entity instanceof BotPlayer bot) || !(player instanceof ServerPlayer me) || me.isSpectator()) {
+                return InteractionResult.PASS;
+            }
+            me.openMenu(new SimpleMenuProvider(
+                    (id, inv, p) -> new ChestMenu(MenuType.GENERIC_9x4, id, inv, bot.getInventory(), 4),
+                    Component.literal("Túi đồ của " + bot.getGameProfile().name())));
+            return InteractionResult.SUCCESS;
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> new ArrayList<>(BOTS.values()).forEach(BotMod::remove));
         // Lệnh gõ trong chat, bắt đầu bằng !bot
@@ -97,7 +132,7 @@ public class BotMod implements ModInitializer {
             return;
         }
         if (a.length < 3 || cmd.equals("trogiup")) {
-            reply(me, "!bot tao|xoa|khuvuc|thuthap|dao|khaithac|kho|cat|dua|tui|den|dung <tên> ... hoặc !bot danhsach");
+            reply(me, "!bot tao|xoa|khuvuc|thuthap|dao|khaithac|daohet|cauca|trongcay|kho|cat|tui|den|dung <tên> ... hoặc !bot danhsach");
             return;
         }
         if (cmd.equals("tao")) { create(me, a[2]); return; }
@@ -119,12 +154,16 @@ public class BotMod implements ModInitializer {
             case "thuthap" -> assign(me, b, a, GATHER);
             case "dao" -> assign(me, b, a, ORES);
             case "kho" -> setStorage(me, b, a);
-            case "khaithac" -> mineBlocks(me, b, a);
-            case "dua" -> {
-                ItemStack hand = me.getMainHandItem();
-                if (hand.isEmpty()) reply(me, "Hãy cầm vật phẩm trên tay");
-                else reply(me, b.getInventory().add(hand) ? "Đã đưa đồ cho bot" : "Túi bot đã đầy");
+            case "daohet" -> {
+                if (b.brain.area == null) reply(me, "Hãy đặt khu vực trước");
+                else { b.brain.startAll(); reply(me, "Bắt đầu đào hết khu vực"); }
             }
+            case "cauca" -> { b.brain.startFishing(); reply(me, "Bắt đầu câu cá"); }
+            case "trongcay" -> {
+                b.brain.replant = a.length > 3 ? a[3].equalsIgnoreCase("bat") : !b.brain.replant;
+                reply(me, "Trồng lại cây: " + (b.brain.replant ? "BẬT" : "TẮT"));
+            }
+            case "khaithac" -> mineBlocks(me, b, a);
             case "tui" -> {
                 StringBuilder out = new StringBuilder("Túi đồ:");
                 for (ItemStack s : b.getInventory().getNonEquipmentItems()) {
@@ -137,6 +176,26 @@ public class BotMod implements ModInitializer {
             }
             default -> reply(me, "Không hiểu lệnh. Gõ !bot trogiup");
         }
+    }
+
+    private static void sendState(ServerPlayer me) {
+        List<Net.Info> bots = new ArrayList<>();
+        BOTS.forEach((name, b) -> {
+            List<String> items = new ArrayList<>();
+            for (ItemStack st : b.getInventory().getNonEquipmentItems()) {
+                if (st.isEmpty()) continue;
+                String line = st.getHoverName().getString() + " x" + st.getCount();
+                if (st.isDamageableItem()) line += " (bền " + (st.getMaxDamage() - st.getDamageValue()) + ")";
+                items.add(line);
+            }
+            Area area = b.brain.area;
+            bots.add(new Net.Info(name, b.brain.job, (int) b.getHealth(), b.getFoodData().getFoodLevel(),
+                    b.blockPosition().toShortString(),
+                    area == null ? "chưa đặt" : area.min().toShortString() + " -> " + area.max().toShortString(),
+                    b.brain.chests.size(), b.brain.replant, items));
+        });
+        String json = new Gson().toJson(new Net.Snapshot(LAST.getOrDefault(me.getUUID(), ""), bots));
+        ServerPlayNetworking.send(me, new Net.State(json));
     }
 
     private static BlockPos pos(String[] a, int i) {

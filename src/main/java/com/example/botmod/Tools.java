@@ -23,7 +23,7 @@ public final class Tools {
             new Tier(s -> s.is(ItemTags.STONE_TOOL_MATERIALS), Items.STONE_PICKAXE, Items.STONE_AXE, Items.STONE_SHOVEL),
             new Tier(s -> s.is(ItemTags.PLANKS), Items.WOODEN_PICKAXE, Items.WOODEN_AXE, Items.WOODEN_SHOVEL));
 
-    private static boolean healthy(ItemStack s) {
+    static boolean healthy(ItemStack s) {
         return !s.isDamageableItem() || s.getMaxDamage() - s.getDamageValue() >= MIN_DURABILITY;
     }
 
@@ -63,7 +63,7 @@ public final class Tools {
         return best;
     }
 
-    private static void hold(BotPlayer bot, int slot) {
+    static void hold(BotPlayer bot, int slot) {
         Inventory inv = bot.getInventory();
         ItemStack first = inv.getNonEquipmentItems().get(0);
         inv.getNonEquipmentItems().set(0, inv.getNonEquipmentItems().get(slot));
@@ -108,6 +108,26 @@ public final class Tools {
         while (count(bot, s -> s.is(ItemTags.PLANKS)) < need) {
             if (!logToPlanks(bot)) return false;
         }
+        return true;
+    }
+
+    /** Cần câu: 3 gậy + 2 dây. */
+    static boolean craftRod(BotPlayer bot) {
+        if (count(bot, s -> s.is(Items.STRING)) < 2) return false;
+        if (count(bot, s -> s.is(Items.CRAFTING_TABLE)) == 0) {
+            if (!ensurePlanks(bot, 4)) return false;
+            take(bot, s -> s.is(ItemTags.PLANKS), 4);
+            give(bot, new ItemStack(Items.CRAFTING_TABLE));
+        }
+        while (count(bot, s -> s.is(Items.STICK)) < 3) {
+            if (!ensurePlanks(bot, 2)) return false;
+            take(bot, s -> s.is(ItemTags.PLANKS), 2);
+            give(bot, new ItemStack(Items.STICK, 4));
+        }
+        take(bot, s -> s.is(Items.STICK), 3);
+        take(bot, s -> s.is(Items.STRING), 2);
+        give(bot, new ItemStack(Items.FISHING_ROD));
+        BotMod.tell(bot, "đã chế tạo cần câu");
         return true;
     }
 
