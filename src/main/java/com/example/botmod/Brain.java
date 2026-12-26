@@ -7,6 +7,9 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.RangedAttackMob;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Monster;
@@ -95,6 +98,68 @@ public class Brain {
     private Vec3 jumpFrom;
     private Pathfinder.Step jumpStep;
 
+    // ---------- Tự vệ trước quái tầm xa ----------
+    private LivingEntity threat;
+    private int fightTicks, attackWait, ignoredId = -1;
+    private boolean warnedNoTool;
+
+    /** Đang bị quái bắn thì tiêu diệt nó trước. Trả về true khi đang chiến đấu. */
+    private boolean fight() {
+        if (attackWait > 0) attackWait--;
+        if (threat == null) {
+            LivingEntity by = bot.getLastHurtByMob();
+            if (by == null || !by.isAlive() || !(by instanceof Enemy) || by.getId() == ignoredId
+                    || by.level() != bot.level()
+                    || !(by instanceof RangedAttackMob || bot.distanceTo(by) > 4)) return false;
+            threat = by;
+            fightTicks = 0;
+            path.clear();
+            if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
+            digging = null;
+            if (bot.fishing != null) bot.fishing.discard();
+            BotMod.tell(bot, "bị " + by.getName().getString() + " tấn công, tôi đánh trả");
+        }
+        boolean gone = !threat.isAlive() || threat.isRemoved() || threat.level() != bot.level();
+        if (gone || ++fightTicks > 400 || bot.distanceTo(threat) > 32) {
+            if (!gone) ignoredId = threat.getId(); // không với tới: bỏ qua con này
+            BotMod.tell(bot, gone ? "đã hạ quái, quay lại làm việc" : "không tới được con quái, quay lại làm việc");
+            threat = null;
+            path.clear();
+            target = null;
+            return false;
+        }
+        holdWeapon();
+        if (bot.distanceTo(threat) <= 3 && bot.hasLineOfSight(threat)) {
+            path.clear();
+            bot.setSprinting(false);
+            aim(threat.getEyePosition());
+            if (attackWait == 0 && aligned()) {
+                bot.attack(threat);
+                swing();
+                attackWait = 12;
+            }
+            return true;
+        }
+        if (fightTicks % 20 == 1 || path.isEmpty()) {
+            path.clear();
+            var found = Pathfinder.find(bot, threat.blockPosition(), 2.6);
+            if (found != null) path.addAll(found);
+        }
+        if (path.isEmpty()) aim(threat.getEyePosition());
+        else walk();
+        return true;
+    }
+
+    private void holdWeapon() {
+        if (Tools.count(bot, s -> s.is(ItemTags.SWORDS)) == 0) {
+            Storage.fetch(bot, s -> s.is(ItemTags.SWORDS) && Tools.healthy(s), 1);
+        }
+        var items = bot.getInventory().getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).is(ItemTags.SWORDS)) { Tools.hold(bot, i); return; }
+        }
+    }
+
     void swing() {
         bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
     }
@@ -170,6 +235,8 @@ public class Brain {
     public void stop() {
         if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
         wanted = null;
+        threat = null;
+        warnedNoTool = false;
         order = null;
         digAll = fishing = false;
         toPlant.clear();
@@ -197,6 +264,7 @@ public class Brain {
         if (autoArmor && bot.tickCount % 20 == 5) wearArmor();
         survive();
         if (bot.isUsingItem()) return; // đang ăn
+        if (fight()) return; // ưu tiên hơn công việc
         if (pause > 0) { pause--; return; }
         if (pickupWait > 0) {
             if (--pickupWait == 0 && lastDug != null) {
@@ -217,7 +285,8 @@ public class Brain {
         if (target == null || !wanted.test(level.getBlockState(target))) {
             path.clear();
             target = search(level);
-            if (target == null) finish("không tìm thấy gì trong tầm cho việc: " + job);
+            if (target == null) finish(unreachable.isEmpty() ? "không còn gì trong khu vực cho việc: " + job
+                    : "còn " + unreachable.size() + " khối tôi không tới hoặc không đào được");
             return;
         }
         if (Pathfinder.inReach(bot.blockPosition(), target) && path.isEmpty()) {
@@ -319,7 +388,14 @@ public class Brain {
         ServerLevel level = bot.level();
         BlockState state = level.getBlockState(pos);
         if (!Tools.equip(bot, state)) {
-            if (digAll) { unreachable.add(pos); target = null; path.clear(); return false; }
+            if (digAll) {
+                if (!warnedNoTool) {
+                    warnedNoTool = true;
+                    BotMod.tell(bot, "thiếu công cụ cho " + state.getBlock().getName().getString()
+                            + ", tôi bỏ qua. Hãy bỏ cuốc, xẻng, rìu vào kho chung");
+                }
+                unreachable.add(pos); target = null; path.clear(); return false;
+            }
             finish("thiếu công cụ và nguyên liệu để đào " + state.getBlock().getName().getString()
                     + " (đưa tôi gỗ, đá cuội hoặc thỏi sắt)");
             return false;
@@ -532,7 +608,7 @@ public class Brain {
                 }
             }
         }
-        if (bot.tickCount % 15 == 0) {
+        if (threat == null && bot.tickCount % 15 == 0) {
             var mobs = bot.level().getEntitiesOfClass(Monster.class, bot.getBoundingBox().inflate(2.5),
                     m -> m.isAlive() && bot.hasLineOfSight(m));
             if (!mobs.isEmpty()) {

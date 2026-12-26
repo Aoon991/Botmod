@@ -32,11 +32,15 @@ public final class Pathfinder {
         return (natural || bot.brain.placed.contains(p) || bot.brain.mayClear(s)) && Safety.canSecure(bot, p);
     }
 
-    public static boolean inReach(BlockPos feet, BlockPos target) {
-        return Vec3.atBottomCenterOf(feet).add(0, 1.62, 0).distanceTo(Vec3.atCenterOf(target)) <= 4.5;
+    public static boolean inReach(BlockPos feet, BlockPos target) { return inReach(feet, target, 4.5); }
+
+    public static boolean inReach(BlockPos feet, BlockPos target, double reach) {
+        return Vec3.atBottomCenterOf(feet).add(0, 1.62, 0).distanceTo(Vec3.atCenterOf(target)) <= reach;
     }
 
-    public static List<Step> find(BotPlayer bot, BlockPos target) {
+    public static List<Step> find(BotPlayer bot, BlockPos target) { return find(bot, target, 4.5); }
+
+    public static List<Step> find(BotPlayer bot, BlockPos target, double reach) {
         ServerLevel level = bot.level();
         BlockPos start = bot.blockPosition();
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
@@ -45,7 +49,7 @@ public final class Pathfinder {
         while (!open.isEmpty() && closed.size() < 20000) {
             Node n = open.poll();
             if (!closed.add(n.pos())) continue;
-            if (inReach(n.pos(), target)) {
+            if (inReach(n.pos(), target, reach)) {
                 LinkedList<Step> path = new LinkedList<>();
                 for (Node c = n; c.parent() != null; c = c.parent()) path.addFirst(new Step(c.pos(), c.clear()));
                 return path;

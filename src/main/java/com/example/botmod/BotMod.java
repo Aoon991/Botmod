@@ -234,6 +234,16 @@ public class BotMod implements ModInitializer {
                 if (on) b.brain.autoArmor = true; else b.brain.takeOffArmor();
                 reply(me, on ? "Bot sẽ tự mặc giáp trong túi" : "Đã tháo giáp");
             }
+            case "daohet" -> {
+                if (b.brain.area == null) reply(me, "Hãy đặt khu vực trước");
+                else { b.brain.startAll(); b.brain.order = "daohet"; reply(me, "Bắt đầu đào hết khu vực"); }
+            }
+            case "cauca" -> { b.brain.startFishing(); b.brain.order = "cauca"; reply(me, "Bắt đầu câu cá"); }
+            case "trongcay" -> {
+                b.brain.replant = a.length > 3 ? a[3].equalsIgnoreCase("bat") : !b.brain.replant;
+                reply(me, "Trồng lại cây: " + (b.brain.replant ? "BẬT" : "TẮT"));
+            }
+            case "khaithac" -> mineBlocks(me, b, a);
             case "tui" -> {
                 StringBuilder out = new StringBuilder("Túi đồ:");
                 for (ItemStack s : b.getInventory().getNonEquipmentItems()) {
