@@ -6,7 +6,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.Container;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.ItemStack;
@@ -39,10 +38,18 @@ public class Brain {
 
     public Brain(BotPlayer bot) { this.bot = bot; }
 
+    private static String path(BlockState s) {
+        return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath();
+    }
+
     public static boolean isOre(BlockState s) {
-        return s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)
-                || s.is(BlockTags.GOLD_ORES) || s.is(BlockTags.DIAMOND_ORES) || s.is(BlockTags.REDSTONE_ORES)
-                || s.is(BlockTags.LAPIS_ORES) || s.is(BlockTags.EMERALD_ORES);
+        return path(s).endsWith("_ore");
+    }
+
+    /** Quặng theo tên, gồm cả bản trong đá sâu. */
+    public static boolean isOre(BlockState s, String name) {
+        String p = path(s);
+        return p.equals(name + "_ore") || p.equals("deepslate_" + name + "_ore");
     }
 
     public void start(String name, Predicate<BlockState> wanted, int amount) {
@@ -194,7 +201,6 @@ public class Brain {
         }
         if (!pos.equals(digging)) { digging = pos; progress = 0; }
         progress += state.getDestroyProgress(bot, level, pos);
-        bot.swing(InteractionHand.MAIN_HAND, true);
         level.destroyBlockProgress(bot.getId(), pos, Math.min(9, (int) (progress * 10)));
         if (progress < 1) return false;
         level.destroyBlockProgress(bot.getId(), pos, -1);
@@ -262,7 +268,6 @@ public class Brain {
                     m -> m.isAlive() && bot.hasLineOfSight(m));
             if (!mobs.isEmpty()) {
                 bot.attack(mobs.get(0));
-                bot.swing(InteractionHand.MAIN_HAND, true);
             }
         }
     }

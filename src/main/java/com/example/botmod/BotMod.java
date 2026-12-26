@@ -40,15 +40,15 @@ public class BotMod implements ModInitializer {
         GATHER.put("da", tag(BlockTags.BASE_STONE_OVERWORLD));
         GATHER.put("dat", tag(BlockTags.DIRT));
         GATHER.put("cat", tag(BlockTags.SAND));
-        ORES.put("than", tag(BlockTags.COAL_ORES));
-        ORES.put("sat", tag(BlockTags.IRON_ORES));
-        ORES.put("dong", tag(BlockTags.COPPER_ORES));
-        ORES.put("vang", tag(BlockTags.GOLD_ORES));
-        ORES.put("kimcuong", tag(BlockTags.DIAMOND_ORES));
-        ORES.put("redstone", tag(BlockTags.REDSTONE_ORES));
-        ORES.put("lapis", tag(BlockTags.LAPIS_ORES));
-        ORES.put("ngocluc", tag(BlockTags.EMERALD_ORES));
-        ORES.put("tatca", Brain::isOre);
+        ORES.put("than", st -> Brain.isOre(st, "coal"));
+        ORES.put("sat", st -> Brain.isOre(st, "iron"));
+        ORES.put("dong", st -> Brain.isOre(st, "copper"));
+        ORES.put("vang", st -> Brain.isOre(st, "gold"));
+        ORES.put("kimcuong", st -> Brain.isOre(st, "diamond"));
+        ORES.put("redstone", st -> Brain.isOre(st, "redstone"));
+        ORES.put("lapis", st -> Brain.isOre(st, "lapis"));
+        ORES.put("ngocluc", st -> Brain.isOre(st, "emerald"));
+        ORES.put("tatca", st -> Brain.isOre(st));
     }
 
     private static Predicate<BlockState> tag(TagKey<Block> t) { return s -> s.is(t); }
@@ -252,7 +252,6 @@ public class BotMod implements ModInitializer {
         bot.setGameMode(GameType.SURVIVAL);
         if (bot.getHealth() <= 0) bot.setHealth(bot.getMaxHealth());
         bot.deathTime = 0;
-        bot.unsetRemoved();
         BOTS.put(name, bot);
         reply(me, "Đã tạo bot " + name);
     }

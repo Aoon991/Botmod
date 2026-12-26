@@ -87,7 +87,10 @@ public final class Tools {
     }
 
     private static void give(BotPlayer bot, ItemStack stack) {
-        if (!bot.getInventory().add(stack)) bot.drop(stack, false);
+        if (!bot.getInventory().add(stack)) { // túi đầy: thả xuống chân
+            bot.level().addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(
+                    bot.level(), bot.getX(), bot.getY(), bot.getZ(), stack));
+        }
     }
 
     /** Đổi 1 khúc gỗ thành 4 ván (gỗ sồi). */
