@@ -117,8 +117,8 @@ public class Brain {
     /** Quay đầu từ từ như người thật, không giật tức thì. */
     private void turn() {
         if (!aiming) return;
-        float yaw = bot.getYRot() + Mth.clamp(Mth.wrapDegrees(wantYaw - bot.getYRot()), -30, 30);
-        float pitch = bot.getXRot() + Mth.clamp(wantPitch - bot.getXRot(), -20, 20);
+        float yaw = bot.getYRot() + Math.max(-30f, Math.min(30f, Mth.wrapDegrees(wantYaw - bot.getYRot())));
+        float pitch = bot.getXRot() + Math.max(-20f, Math.min(20f, wantPitch - bot.getXRot()));
         bot.setYRot(yaw);
         bot.setYHeadRot(yaw);
         bot.setXRot(pitch);
