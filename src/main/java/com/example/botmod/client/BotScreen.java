@@ -101,7 +101,7 @@ public class BotScreen extends Screen {
             pickupButton.setMessage(Component.literal(data.stock().autoPickup() ? "Tự hút: BẬT" : "Tự hút: TẮT"));
         }
         for (int i = 0; i < rowButtons.size(); i++) {
-            for (Button b : rowButtons.get(i)) b.visible = i < data.stock().rows().size();
+            for (Button b : rowButtons.get(i)) b.active = i < data.stock().rows().size();
         }
         if (armorButton != null) {
             armorButton.setMessage(Component.literal(bot() != null && bot().autoArmor() ? "Tháo giáp" : "Tự mặc giáp"));
