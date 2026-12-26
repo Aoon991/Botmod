@@ -5,11 +5,15 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.Container;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -22,17 +26,17 @@ import java.util.function.Predicate;
 public class Brain {
     private final BotPlayer bot;
     public String job = "đang rảnh";
-    public ServerLevel chestLevel;
     public Area area;
     public final Set<BlockPos> placed = new HashSet<>(); // khối bot tự đặt, không đào lại
-    public final List<BlockPos> chests = new ArrayList<>(); // kho của bot
+    public final Set<String> kho = new LinkedHashSet<>(); // tên các kho được gán
     private final Deque<BlockPos> toVisit = new ArrayDeque<>();
 
     private Predicate<BlockState> wanted;
     public boolean replant;                 // bật/tắt trồng lại cây
     private boolean digAll, fishing;
     private BlockPos fishSpot;
-    private int fishTicks, fishTry;
+    private int fishTicks, fishTry, reelDelay;
+    private boolean hookWet; // phao đã từng chạm nước ở lần quăng này
     private final Deque<BlockPos> supply = new ArrayDeque<>(); // rương cần ghé để lấy đồ làm cần câu
     private final Map<BlockPos, String> toPlant = new HashMap<>();
     private int remaining;
@@ -44,6 +48,115 @@ public class Brain {
     private final Set<BlockPos> unreachable = new HashSet<>();
 
     public Brain(BotPlayer bot) { this.bot = bot; }
+
+    // ---------- Ghi nhớ ----------
+    public String order;               // lệnh đang làm, vd "dao sat"
+    public boolean autoArmor = true;
+
+    public int remaining() { return remaining; }
+    public BlockPos fishSpot() { return fishing ? fishSpot : null; }
+    public void resume(int amount, BlockPos spot) {
+        if (amount > 0) remaining = amount;
+        if (spot != null) fishSpot = spot;
+        pause = 200; // chờ 10 giây cho chunk tải xong
+    }
+
+    // ---------- Giáp ----------
+    private static int rank(ItemStack s) {
+        if (s.isEmpty()) return 0;
+        String name = itemPath(s);
+        if (!(name.endsWith("_helmet") || name.endsWith("_chestplate") || name.endsWith("_leggings")
+                || name.endsWith("_boots"))) return 0;
+        String[] materials = {"leather", "golden", "chainmail", "copper", "turtle", "iron", "diamond", "netherite"};
+        for (int i = 0; i < materials.length; i++) if (name.startsWith(materials[i] + "_")) return i + 1;
+        return 0;
+    }
+
+    /** Tự mặc bộ giáp tốt nhất có trong túi. */
+    private void wearArmor() {
+        var items = bot.getInventory().getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            ItemStack s = items.get(i);
+            var equippable = s.get(DataComponents.EQUIPPABLE);
+            if (equippable == null || rank(s) == 0 || !Tools.healthy(s)) continue;
+            ItemStack worn = bot.getItemBySlot(equippable.slot());
+            if (!worn.isEmpty() && Tools.healthy(worn) && rank(worn) >= rank(s)) continue;
+            items.set(i, worn);
+            bot.setItemSlot(equippable.slot(), s);
+        }
+    }
+
+    public void takeOffArmor() {
+        autoArmor = false;
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+            ItemStack worn = bot.getItemBySlot(slot);
+            if (!worn.isEmpty() && bot.getInventory().add(worn.copy())) bot.setItemSlot(slot, ItemStack.EMPTY);
+        }
+    }
+
+    // ---------- Cử động ----------
+    private float wantYaw, wantPitch, fallSpeed, jumpT;
+    private boolean aiming;
+    private int pause, lidTicks;
+    private BlockPos lid;
+    private Vec3 jumpFrom;
+    private Pathfinder.Step jumpStep;
+
+    void swing() {
+        bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+    }
+
+    private void aim(Vec3 point) {
+        Vec3 v = point.subtract(bot.getEyePosition());
+        wantYaw = (float) Math.toDegrees(Math.atan2(-v.x, v.z));
+        wantPitch = (float) -Math.toDegrees(Math.atan2(v.y, Math.sqrt(v.x * v.x + v.z * v.z)));
+        aiming = true;
+    }
+
+    /** Quay đầu từ từ như người thật, không giật tức thì. */
+    private void turn() {
+        if (!aiming) return;
+        float yaw = bot.getYRot() + Mth.clamp(Mth.wrapDegrees(wantYaw - bot.getYRot()), -30, 30);
+        float pitch = bot.getXRot() + Mth.clamp(wantPitch - bot.getXRot(), -20, 20);
+        bot.setYRot(yaw);
+        bot.setYHeadRot(yaw);
+        bot.setXRot(pitch);
+    }
+
+    private boolean aligned() {
+        return Math.abs(Mth.wrapDegrees(wantYaw - bot.getYRot())) < 12 && Math.abs(wantPitch - bot.getXRot()) < 12;
+    }
+
+    /** Mở nắp rương và chờ một chút. Trả về true khi có thể lấy/cất đồ. */
+    private boolean openChest(ServerLevel level, BlockPos chest) {
+        aim(Vec3.atCenterOf(chest));
+        if (!chest.equals(lid)) {
+            closeLid();
+            if (!aligned()) return false;
+            lid = chest;
+            lidTicks = 16;
+            swing();
+            level.blockEvent(chest, level.getBlockState(chest).getBlock(), 1, 1);
+        }
+        return lidTicks == 0 || --lidTicks == 0;
+    }
+
+    private void closeLid() {
+        if (lid != null) bot.level().blockEvent(lid, bot.level().getBlockState(lid).getBlock(), 1, 0);
+        lid = null;
+        lidTicks = 0;
+    }
+
+    /** Lúc rảnh thì nhìn người chơi đứng gần. */
+    private void lookAround() {
+        for (var player : bot.level().players()) {
+            if (!(player instanceof BotPlayer) && player.distanceToSqr(bot) < 36) {
+                aim(player.getEyePosition());
+                return;
+            }
+        }
+    }
 
     private static String path(BlockState s) {
         return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath();
@@ -82,13 +195,23 @@ public class Brain {
 
     public boolean mayClear(BlockState st) { return digAll && wanted != null && wanted.test(st); }
 
+    /** Mọi rương của các kho được gán, cùng thế giới với bot. */
+    public List<BlockPos> chests() {
+        List<BlockPos> all = new ArrayList<>();
+        for (String name : kho) {
+            Storage.Depot depot = Storage.ALL.get(name);
+            if (depot != null && depot.level() == bot.level()) all.addAll(depot.chests());
+        }
+        return all;
+    }
+
     public void deposit() {
-        if (chests.isEmpty()) { BotMod.tell(bot, "chưa có kho. Dùng !bot kho <tên>"); return; }
+        if (chests().isEmpty()) { BotMod.tell(bot, "chưa có kho. Dùng !bot gankho <bot> <kho>"); return; }
         depositing = true;
         target = null;
         path.clear();
         toVisit.clear();
-        chests.stream().sorted(Comparator.comparingDouble(p -> p.distSqr(bot.blockPosition()))).forEach(toVisit::add);
+        chests().stream().sorted(Comparator.comparingDouble(p -> p.distSqr(bot.blockPosition()))).forEach(toVisit::add);
     }
 
     private int emptySlots() {
@@ -98,9 +221,16 @@ public class Brain {
     public void stop() {
         if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
         wanted = null;
+        order = null;
         digAll = fishing = false;
         supply.clear();
         toPlant.clear();
+        closeLid();
+        bot.setSprinting(false);
+        bot.setShiftKeyDown(false);
+        jumpFrom = null;
+        aiming = false;
+        pause = 0;
         if (bot.fishing != null) bot.fishing.discard();
         depositing = false;
         target = digging = lastDug = null;
@@ -117,7 +247,11 @@ public class Brain {
 
     public void tick() {
         bot.setOnGround(true);
+        turn();
+        if (autoArmor && bot.tickCount % 20 == 5) wearArmor();
         survive();
+        if (bot.isUsingItem()) return; // đang ăn
+        if (pause > 0) { pause--; return; }
         if (pickupWait > 0) {
             if (--pickupWait == 0 && lastDug != null) {
                 for (ItemEntity item : bot.level().getEntitiesOfClass(ItemEntity.class,
@@ -130,15 +264,15 @@ public class Brain {
         if (depositing) { tickDeposit(); return; }
         if (fishing) { tickFish(); return; }
         if (bot.tickCount % 20 == 0) plantSaplings();
-        if (wanted == null) return;
+        if (wanted == null) { lookAround(); return; }
         if (remaining <= 0) {
             finish("đã làm xong: " + job);
-            if (!chests.isEmpty()) deposit();
+            if (!chests().isEmpty()) deposit();
             return;
         }
         // Túi gần đầy (còn 3 ô trở xuống): đi cất rồi quay lại làm tiếp
         if (emptySlots() <= 3) {
-            if (!chests.isEmpty()) { deposit(); return; }
+            if (!chests().isEmpty()) { deposit(); return; }
             if (emptySlots() == 0) { finish("túi đầy mà chưa có kho, tôi dừng lại"); return; }
         }
         ServerLevel level = bot.level();
@@ -196,29 +330,51 @@ public class Brain {
             return;
         }
         BlockPos floor = step.pos().below();
-        if (level.getBlockState(floor).getCollisionShape(level, floor).isEmpty() && !Safety.place(bot, floor)) {
-            path.clear();
+        if (level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
+            bot.setShiftKeyDown(true); // khom người khi bắc cầu
+            bot.setSprinting(false);
+            aim(Vec3.atCenterOf(floor));
+            if (!aligned()) return;
+            if (!Safety.place(bot, floor)) { path.clear(); bot.setShiftKeyDown(false); return; }
+            pause = 4;
             return;
         }
         Vec3 from = bot.position(), to = Vec3.atBottomCenterOf(step.pos());
-        double dy = to.y - from.y, dx = to.x - from.x, dz = to.z - from.z;
-        double flat = Math.sqrt(dx * dx + dz * dz);
-        double speed = 0.2;
+        double dx = to.x - from.x, dz = to.z - from.z, flat = Math.sqrt(dx * dx + dz * dz);
+        boolean sprint = path.size() > 8 && !bot.isShiftKeyDown();
+        double speed = bot.isShiftKeyDown() ? 0.1 : sprint ? 0.28 : 0.216;
+        bot.setSprinting(sprint);
+        if (flat > 0.05) {
+            wantYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            wantPitch = bot.isShiftKeyDown() ? 40 : 8;
+            aiming = true;
+        }
+        if (jumpStep != step) jumpFrom = null;
+        if (jumpFrom == null && to.y - from.y > 0.01) { jumpFrom = from; jumpStep = step; jumpT = 0; }
         Vec3 next;
-        if (dy > 0.01) next = from.add(0, Math.min(speed, dy), 0);             // lên trước
-        else if (flat > 0.01) {                                                // đi ngang
+        if (jumpFrom != null) { // nhảy lên bậc theo đường cong
+            jumpT = Math.min(1, jumpT + 1f / 7);
+            double h = Math.pow(jumpT, 1.5);
+            next = new Vec3(Mth.lerp(h, jumpFrom.x, to.x),
+                    Mth.lerp((double) jumpT, jumpFrom.y, to.y) + 0.6 * Math.sin(Math.PI * jumpT),
+                    Mth.lerp(h, jumpFrom.z, to.z));
+            if (jumpT >= 1) { next = to; jumpFrom = null; }
+        } else if (flat > 0.01) {
             double k = Math.min(1, speed / flat);
             next = from.add(dx * k, 0, dz * k);
-        } else next = from.add(0, Math.max(-speed, dy), 0);                    // xuống sau
-        if (flat > 0.01) {
-            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            bot.setYRot(yaw);
-            bot.setYHeadRot(yaw);
+        } else { // rơi nhanh dần
+            fallSpeed = Math.min(0.6f, fallSpeed + 0.08f);
+            next = new Vec3(to.x, Math.max(to.y, from.y - fallSpeed), to.z);
         }
         bot.setDeltaMovement(Vec3.ZERO);
         bot.setPos(next.x, next.y, next.z);
         bot.fallDistance = 0;
-        if (next.distanceTo(to) < 0.02) path.poll();
+        if (next.distanceTo(to) < 0.02) {
+            path.poll();
+            fallSpeed = 0;
+            bot.setShiftKeyDown(false);
+            if (path.isEmpty()) bot.setSprinting(false);
+        }
     }
 
     /** Đào dần theo tốc độ như người chơi. Trả về true khi khối đã vỡ. */
@@ -231,6 +387,9 @@ public class Brain {
                     + " (đưa tôi gỗ, đá cuội hoặc thỏi sắt)");
             return false;
         }
+        aim(Vec3.atCenterOf(pos));
+        if (!aligned()) return false;
+        swing();
         if (!pos.equals(digging)) { digging = pos; progress = 0; }
         progress += state.getDestroyProgress(bot, level, pos);
         level.destroyBlockProgress(bot.getId(), pos, Math.min(9, (int) (progress * 10)));
@@ -243,12 +402,12 @@ public class Brain {
         if (sapling != null) toPlant.put(pos.immutable(), sapling);
         lastDug = pos;
         pickupWait = 12;
+        pause = 3;
         return true;
     }
 
     private void tickDeposit() {
         ServerLevel level = bot.level();
-        if (level != chestLevel) { finish("kho ở thế giới khác"); return; }
         BlockPos chest = toVisit.peek();
         if (chest == null) { finish("kho đã đầy hoặc không tới được, tôi dừng lại"); return; }
         var container = HopperBlockEntity.getContainerAt(level, chest);
@@ -258,8 +417,11 @@ public class Brain {
             walk();
             return;
         }
+        if (!openChest(level, chest)) return;
         toVisit.poll();
-        if (store(container) > 0) return; // còn đồ thừa: sang rương tiếp theo
+        int leftover = store(container);
+        closeLid();
+        if (leftover > 0) return; // còn đồ thừa: sang rương tiếp theo
         depositing = false;
         BotMod.tell(bot, "đã cất đồ vào kho");
         if (wanted == null && !fishing) job = "đang rảnh";
@@ -320,6 +482,8 @@ public class Brain {
                     level.setBlockAndUpdate(p, sapling);
                     s.shrink(1);
                     it.remove();
+                    aim(Vec3.atCenterOf(p));
+                    swing();
                 }
                 break;
             }
@@ -332,7 +496,7 @@ public class Brain {
         ServerLevel level = bot.level();
         if (!supply.isEmpty()) { fetchSupplies(level); return; }
         if (emptySlots() <= 3) {
-            if (chests.isEmpty()) { if (emptySlots() == 0) finish("túi đầy mà chưa có kho"); }
+            if (chests().isEmpty()) { if (emptySlots() == 0) finish("túi đầy mà chưa có kho"); }
             else { if (bot.fishing != null) bot.fishing.discard(); deposit(); return; }
         }
         if (!Pathfinder.inReach(bot.blockPosition(), fishSpot) || !path.isEmpty()) {
@@ -343,31 +507,49 @@ public class Brain {
         if (!holdRod()) return;
         var hook = bot.fishing;
         if (hook == null) {
+            reelDelay = 0;
             if (++fishTicks < 20) return;
             BlockPos water = findWater(level);
             if (water == null) { finish("không thấy mặt nước đủ gần để câu"); return; }
             lookAt(water);
-            useRod();
+            if (!aligned()) return;
+            useRod(); // quăng cần
             fishTicks = 0;
+            hookWet = false;
+            job = "câu cá: đang quăng";
             return;
         }
         fishTicks++;
-        if (fishTicks > 60 && !hook.isInWater()) { // quăng trượt: thu lại, thử chỗ khác
-            useRod();
-            fishTicks = 0;
-            if (++fishTry > 10) finish("quăng cần không tới nước, hãy đặt tôi sát mép nước");
+        BlockPos at = hook.blockPosition();
+        if (hook.isInWater() || !level.getFluidState(at).isEmpty() || !level.getFluidState(at.below()).isEmpty()
+                && hook.getY() - at.getY() < 0.3) {
+            if (!hookWet) job = "câu cá: đang chờ cá cắn";
+            hookWet = true;
+            fishTry = 0;
+        }
+        if (!hookWet) {
+            if (fishTicks > 60) { // chưa từng chạm nước: quăng trượt thật
+                useRod();
+                fishTicks = 0;
+                if (++fishTry > 10) finish("quăng cần không tới nước, hãy đặt tôi sát mép nước");
+            }
             return;
         }
         int bite = nibble(hook);
         if (bite < 0) { finish("bản game này không cho đọc tín hiệu cá cắn"); return; }
-        if (bite > 0 || fishTicks > 1200) {
-            useRod(); // giật cần
+        if (bite > 0 && reelDelay == 0) {
+            reelDelay = 4 + bot.getRandom().nextInt(5); // phản xạ như người thật
+            job = "câu cá: cá cắn câu!";
+        }
+        // chỉ giật cần khi cá đã cắn; 3 phút không có gì thì quăng lại
+        if ((reelDelay > 0 && --reelDelay == 0) || fishTicks > 3600) {
+            useRod();
             fishTicks = 0;
-            fishTry = 0;
         }
     }
 
     private void useRod() {
+        swing();
         bot.gameMode.useItem(bot, bot.level(), bot.getMainHandItem(), net.minecraft.world.InteractionHand.MAIN_HAND);
     }
 
@@ -392,10 +574,10 @@ public class Brain {
         }
         if (bot.fishing != null) bot.fishing.discard();
         if (Tools.craftRod(bot)) return false;
-        if (chests.isEmpty() || bot.level() != chestLevel) {
+        if (chests().isEmpty()) {
             finish("cần câu sắp hỏng, thiếu 3 gậy + 2 dây và chưa có kho");
         } else {
-            supply.addAll(chests);
+            supply.addAll(chests());
         }
         return false;
     }
@@ -409,7 +591,9 @@ public class Brain {
             walk();
             return;
         }
+        if (!openChest(level, chest)) return;
         supply.poll();
+        closeLid();
         if (!takeFrom(container, s -> s.is(Items.FISHING_ROD) && Tools.healthy(s), 1)) {
             takeFrom(container, s -> s.is(Items.STRING), 2 - Tools.count(bot, s -> s.is(Items.STRING)));
             takeFrom(container, s -> s.is(Items.STICK), 3 - Tools.count(bot, s -> s.is(Items.STICK)));
@@ -440,9 +624,9 @@ public class Brain {
     private BlockPos findWater(ServerLevel level) {
         BlockPos o = bot.blockPosition();
         List<BlockPos> found = new ArrayList<>();
-        for (BlockPos p : BlockPos.betweenClosed(o.offset(-6, -4, -6), o.offset(6, 1, 6))) {
+        for (BlockPos p : BlockPos.betweenClosed(o.offset(-8, -4, -8), o.offset(8, 1, 8))) {
             double d = p.distSqr(o);
-            if (d >= 9 && d <= 45 && level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.WATER)
+            if (d >= 4 && d <= 70 && level.getBlockState(p).is(net.minecraft.world.level.block.Blocks.WATER)
                     && level.getBlockState(p.above()).isAir()) found.add(p.immutable());
         }
         if (found.isEmpty()) return null;
@@ -451,23 +635,22 @@ public class Brain {
     }
 
     private void lookAt(BlockPos p) {
-        Vec3 v = Vec3.atCenterOf(p).subtract(bot.getEyePosition());
-        float yaw = (float) Math.toDegrees(Math.atan2(-v.x, v.z));
-        float pitch = (float) -Math.toDegrees(Math.atan2(v.y, Math.sqrt(v.x * v.x + v.z * v.z))) - 10;
-        bot.setYRot(yaw);
-        bot.setYHeadRot(yaw);
-        bot.setXRot(pitch);
+        aim(Vec3.atCenterOf(p));
+        // mỗi lần trượt thì đổi độ cao quăng
+        float[] offsets = {-10, 5, 18, -20, 30};
+        wantPitch += offsets[fishTry % offsets.length];
     }
 
     /** Tự ăn khi đói và đánh quái đứng sát. */
     private void survive() {
+        if (bot.isUsingItem()) return;
         if (bot.tickCount % 40 == 0 && bot.getFoodData().getFoodLevel() < 14) {
             var items = bot.getInventory().getNonEquipmentItems();
             for (int i = 0; i < items.size(); i++) {
-                ItemStack s = items.get(i);
-                if (s.has(DataComponents.FOOD)) {
-                    items.set(i, s.finishUsingItem(bot.level(), bot));
-                    break;
+                if (items.get(i).has(DataComponents.FOOD)) {
+                    Tools.hold(bot, i);
+                    bot.startUsingItem(InteractionHand.MAIN_HAND); // ăn có hoạt ảnh
+                    return;
                 }
             }
         }
@@ -475,7 +658,13 @@ public class Brain {
             var mobs = bot.level().getEntitiesOfClass(Monster.class, bot.getBoundingBox().inflate(2.5),
                     m -> m.isAlive() && bot.hasLineOfSight(m));
             if (!mobs.isEmpty()) {
+                var items = bot.getInventory().getNonEquipmentItems();
+                for (int i = 0; i < items.size(); i++) { // có kiếm thì cầm kiếm
+                    if (items.get(i).is(ItemTags.SWORDS)) { Tools.hold(bot, i); break; }
+                }
+                aim(mobs.get(0).getEyePosition());
                 bot.attack(mobs.get(0));
+                swing();
             }
         }
     }

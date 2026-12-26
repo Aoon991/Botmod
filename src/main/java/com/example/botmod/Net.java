@@ -1,10 +1,12 @@
 package com.example.botmod;
 
 import io.netty.buffer.ByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.List;
 
@@ -26,6 +28,16 @@ public final class Net {
         @Override public CustomPacketPayload.Type<State> type() { return TYPE; }
     }
 
-    public record Info(String name, String job, int hp, int food, String pos, String area, int chests, boolean replant, List<String> items) {}
-    public record Snapshot(String message, List<Info> bots) {}
+    public record Info(String name, String job, int hp, int food, String pos, String area, List<String> kho, boolean replant, int armor, boolean autoArmor) {}
+    public record DepotInfo(String name, List<String> chests) {}
+    public record Snapshot(String message, List<Info> bots, List<DepotInfo> depots) {}
+
+    public record Items(String key, List<ItemStack> stacks) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<Items> TYPE =
+                new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("botmod", "items"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, Items> CODEC = StreamCodec.composite(
+                ByteBufCodecs.STRING_UTF8, Items::key,
+                ItemStack.OPTIONAL_STREAM_CODEC.apply(ByteBufCodecs.list()), Items::stacks, Items::new);
+        @Override public CustomPacketPayload.Type<Items> type() { return TYPE; }
+    }
 }

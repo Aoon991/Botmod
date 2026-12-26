@@ -26,6 +26,7 @@ public final class Safety {
             if (s.isEmpty() || !isBuilding(s)) continue;
             level.setBlockAndUpdate(pos.immutable(), Block.byItem(s.getItem()).defaultBlockState());
             s.shrink(1);
+            bot.brain.swing();
             bot.brain.placed.add(pos.immutable());
             return true;
         }

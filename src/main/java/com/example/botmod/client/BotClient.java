@@ -22,5 +22,7 @@ public class BotClient implements ClientModInitializer {
             }
         });
         ClientPlayNetworking.registerGlobalReceiver(Net.State.TYPE, (payload, context) -> BotScreen.receive(payload.json()));
+        ClientPlayNetworking.registerGlobalReceiver(Net.Items.TYPE,
+                (payload, context) -> BotScreen.receiveItems(payload.key(), payload.stacks()));
     }
 }

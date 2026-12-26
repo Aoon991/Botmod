@@ -4,7 +4,9 @@ import com.google.gson.Gson;
 import com.mojang.authlib.GameProfile;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -15,20 +17,22 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.entity.BarrelBlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.BlockHitResult;
@@ -76,6 +80,7 @@ public class BotMod implements ModInitializer {
     @Override
     public void onInitialize() {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % 200 == 0) remember(server); // lưu mỗi 10 giây
             for (BotPlayer bot : new ArrayList<>(BOTS.values())) {
                 if (bot.isDeadOrDying()) {
                     tell(bot, "đã chết tại " + bot.blockPosition().toShortString());
@@ -85,10 +90,13 @@ public class BotMod implements ModInitializer {
         });
         PayloadTypeRegistry.serverboundPlay().register(Net.Cmd.TYPE, Net.Cmd.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(Net.State.TYPE, Net.State.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(Net.Items.TYPE, Net.Items.CODEC);
         ServerPlayNetworking.registerGlobalReceiver(Net.Cmd.TYPE, (payload, context) -> {
             ServerPlayer me = context.player();
             String line = payload.line().trim();
-            if (!line.equals("state")) {
+            if (line.startsWith("view ")) {
+                sendItems(me, line);
+            } else if (!line.equals("state")) {
                 try {
                     handle(me, ("!bot " + line).split("\\s+"));
                 } catch (NumberFormatException e) {
@@ -97,17 +105,22 @@ public class BotMod implements ModInitializer {
             }
             sendState(me);
         });
-        // Bấm chuột trái vào bot: mở túi đồ
-        AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
-            if (!(entity instanceof BotPlayer bot) || !(player instanceof ServerPlayer me) || me.isSpectator()) {
-                return InteractionResult.PASS;
+        // Bấm chuột trái hoặc phải vào bot: mở túi đồ
+        AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> openBag(player, entity));
+        UseEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
+                hand == InteractionHand.MAIN_HAND ? openBag(player, entity) : InteractionResult.PASS);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> Storage.ALL.clear());
+        // Người chơi thật vào game: gọi lại các bot đã nhớ
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (!(handler.getPlayer() instanceof BotPlayer) && !loaded) {
+                server.execute(() -> { if (!loaded) restore(server); });
             }
-            me.openMenu(new SimpleMenuProvider(
-                    (id, inv, p) -> new ChestMenu(MenuType.GENERIC_9x4, id, inv, bot.getInventory(), 4),
-                    Component.literal("Túi đồ của " + bot.getGameProfile().name())));
-            return InteractionResult.SUCCESS;
         });
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> new ArrayList<>(BOTS.values()).forEach(BotMod::remove));
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            remember(server);
+            loaded = false;
+            new ArrayList<>(BOTS.values()).forEach(BotMod::remove);
+        });
         // Lệnh gõ trong chat, bắt đầu bằng !bot
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
             String[] a = message.signedContent().trim().split("\\s+");
@@ -123,6 +136,35 @@ public class BotMod implements ModInitializer {
         });
     }
 
+    private static InteractionResult openBag(Player player, Entity entity) {
+        if (!(entity instanceof BotPlayer bot) || !(player instanceof ServerPlayer me) || me.isSpectator()) {
+            return InteractionResult.PASS;
+        }
+        me.openMenu(new SimpleMenuProvider(
+                (id, inv, p) -> new ChestMenu(MenuType.GENERIC_9x4, id, inv, bot.getInventory(), 4),
+                Component.literal("Túi đồ của " + bot.getGameProfile().name())));
+        return InteractionResult.SUCCESS;
+    }
+
+    /** Gửi vật phẩm (chỉ để xem): "view bot <tên>" hoặc "view kho <tên> <số>". */
+    private static void sendItems(ServerPlayer me, String line) {
+        String[] a = line.split(" ");
+        List<ItemStack> stacks = new ArrayList<>();
+        if (a.length == 3 && a[1].equals("bot") && BOTS.containsKey(a[2])) {
+            for (ItemStack st : BOTS.get(a[2]).getInventory().getNonEquipmentItems()) stacks.add(st.copy());
+        } else if (a.length == 4 && a[1].equals("kho") && Storage.ALL.containsKey(a[2])) {
+            Storage.Depot depot = Storage.ALL.get(a[2]);
+            int i = Integer.parseInt(a[3]);
+            if (i >= 0 && i < depot.chests().size()) {
+                var container = HopperBlockEntity.getContainerAt(depot.level(), depot.chests().get(i));
+                if (container != null) {
+                    for (int k = 0; k < container.getContainerSize(); k++) stacks.add(container.getItem(k).copy());
+                }
+            }
+        }
+        ServerPlayNetworking.send(me, new Net.Items(line, stacks));
+    }
+
     private static void handle(ServerPlayer me, String[] a) {
         String cmd = a.length > 1 ? a[1].toLowerCase(Locale.ROOT) : "trogiup";
         if (cmd.equals("danhsach")) {
@@ -132,14 +174,11 @@ public class BotMod implements ModInitializer {
             return;
         }
         if (a.length < 3 || cmd.equals("trogiup")) {
-            reply(me, "!bot tao|xoa|khuvuc|thuthap|dao|khaithac|daohet|cauca|trongcay|kho|cat|tui|den|dung <tên> ... hoặc !bot danhsach");
+            reply(me, "!bot tao|xoa|khuvuc|thuthap|dao|khaithac|daohet|cauca|trongcay|giap|gankho|bokho|cat|tui|den|dung <tên> ... hoặc !bot danhsach, !bot kho <tên kho>");
             return;
         }
         if (cmd.equals("tao")) { create(me, a[2]); return; }
-        if (cmd.equals("kho") && a[2].equalsIgnoreCase("tatca")) {
-            BOTS.values().forEach(bot -> setStorage(me, bot, a));
-            return;
-        }
+        if (cmd.equals("kho")) { setStorage(me, a); return; }
         BotPlayer b = BOTS.get(a[2]);
         if (b == null) { reply(me, "Không có bot tên này"); return; }
         switch (cmd) {
@@ -153,12 +192,23 @@ public class BotMod implements ModInitializer {
             case "khuvuc" -> setArea(me, b, a);
             case "thuthap" -> assign(me, b, a, GATHER);
             case "dao" -> assign(me, b, a, ORES);
-            case "kho" -> setStorage(me, b, a);
+            case "giap" -> {
+                boolean on = a.length > 3 ? a[3].equalsIgnoreCase("bat") : !b.brain.autoArmor;
+                if (on) b.brain.autoArmor = true; else b.brain.takeOffArmor();
+                reply(me, on ? "Bot sẽ tự mặc giáp trong túi" : "Đã tháo giáp");
+            }
+            case "gankho" -> {
+                if (a.length < 4 || !Storage.ALL.containsKey(a[3])) reply(me, "Không có kho tên này");
+                else { b.brain.kho.add(a[3]); reply(me, a[2] + " sẽ cất đồ vào kho " + a[3]); }
+            }
+            case "bokho" -> {
+                if (a.length > 3 && b.brain.kho.remove(a[3])) { b.brain.stop(); reply(me, "Đã bỏ gán kho " + a[3]); }
+            }
             case "daohet" -> {
                 if (b.brain.area == null) reply(me, "Hãy đặt khu vực trước");
-                else { b.brain.startAll(); reply(me, "Bắt đầu đào hết khu vực"); }
+                else { b.brain.startAll(); b.brain.order = "daohet"; reply(me, "Bắt đầu đào hết khu vực"); }
             }
-            case "cauca" -> { b.brain.startFishing(); reply(me, "Bắt đầu câu cá"); }
+            case "cauca" -> { b.brain.startFishing(); b.brain.order = "cauca"; reply(me, "Bắt đầu câu cá"); }
             case "trongcay" -> {
                 b.brain.replant = a.length > 3 ? a[3].equalsIgnoreCase("bat") : !b.brain.replant;
                 reply(me, "Trồng lại cây: " + (b.brain.replant ? "BẬT" : "TẮT"));
@@ -181,20 +231,16 @@ public class BotMod implements ModInitializer {
     private static void sendState(ServerPlayer me) {
         List<Net.Info> bots = new ArrayList<>();
         BOTS.forEach((name, b) -> {
-            List<String> items = new ArrayList<>();
-            for (ItemStack st : b.getInventory().getNonEquipmentItems()) {
-                if (st.isEmpty()) continue;
-                String line = st.getHoverName().getString() + " x" + st.getCount();
-                if (st.isDamageableItem()) line += " (bền " + (st.getMaxDamage() - st.getDamageValue()) + ")";
-                items.add(line);
-            }
             Area area = b.brain.area;
             bots.add(new Net.Info(name, b.brain.job, (int) b.getHealth(), b.getFoodData().getFoodLevel(),
                     b.blockPosition().toShortString(),
                     area == null ? "chưa đặt" : area.min().toShortString() + " -> " + area.max().toShortString(),
-                    b.brain.chests.size(), b.brain.replant, items));
+                    List.copyOf(b.brain.kho), b.brain.replant, b.getArmorValue(), b.brain.autoArmor));
         });
-        String json = new Gson().toJson(new Net.Snapshot(LAST.getOrDefault(me.getUUID(), ""), bots));
+        List<Net.DepotInfo> depots = new ArrayList<>();
+        Storage.ALL.forEach((name, depot) -> depots.add(new Net.DepotInfo(name,
+                depot.chests().stream().map(p -> Storage.label(depot.level(), p)).toList())));
+        String json = new Gson().toJson(new Net.Snapshot(LAST.getOrDefault(me.getUUID(), ""), bots, depots));
         ServerPlayNetworking.send(me, new Net.State(json));
     }
 
@@ -215,17 +261,14 @@ public class BotMod implements ModInitializer {
         reply(me, "Khu vực: " + min.toShortString() + " -> " + max.toShortString());
     }
 
-    private static boolean isStorage(ServerPlayer me, BlockPos p) {
-        var entity = me.level().getBlockEntity(p);
-        return entity instanceof ChestBlockEntity || entity instanceof BarrelBlockEntity;
-    }
-
-    /** !bot kho <tên> [x y z [x2 y2 z2]] | xoa. Cộng thêm rương vào kho của bot. */
-    private static void setStorage(ServerPlayer me, BotPlayer b, String[] a) {
+    /** !bot kho <tên kho> [x y z [x2 y2 z2]] | xoa */
+    private static void setStorage(ServerPlayer me, String[] a) {
+        String name = a[2];
+        if (!name.matches("[A-Za-z0-9_]{1,16}")) { reply(me, "Tên kho gồm chữ không dấu, số hoặc _"); return; }
         if (a.length == 4 && a[3].equalsIgnoreCase("xoa")) {
-            b.brain.stop();
-            b.brain.chests.clear();
-            reply(me, "Đã xóa kho");
+            Storage.ALL.remove(name);
+            BOTS.values().forEach(b -> { if (b.brain.kho.remove(name)) b.brain.stop(); });
+            reply(me, "Đã xóa kho " + name);
             return;
         }
         BlockPos p = a.length >= 6 ? pos(a, 3) : ((BlockHitResult) me.pick(6, 1, false)).getBlockPos();
@@ -233,16 +276,14 @@ public class BotMod implements ModInitializer {
         long volume = (long) (Math.abs(p.getX() - q.getX()) + 1) * (Math.abs(p.getY() - q.getY()) + 1)
                 * (Math.abs(p.getZ() - q.getZ()) + 1);
         if (volume <= 0 || volume > 10_000) { reply(me, "Vùng kho quá lớn (tối đa 10000 khối)"); return; }
-        if (b.brain.chestLevel != me.level()) b.brain.chests.clear();
-        b.brain.chestLevel = me.level();
+        Storage.Depot depot = Storage.ALL.containsKey(name) ? Storage.ALL.get(name) : Storage.create(me.level());
+        if (depot.level() != me.level()) { reply(me, "Kho này ở thế giới khác"); return; }
         int added = 0;
         for (BlockPos c : BlockPos.betweenClosed(p, q)) {
-            if (isStorage(me, c) && !b.brain.chests.contains(c)) {
-                b.brain.chests.add(c.immutable());
-                added++;
-            }
+            if (Storage.add(depot, c)) added++;
         }
-        reply(me, "Thêm " + added + " rương/thùng, kho hiện có " + b.brain.chests.size());
+        if (!depot.chests().isEmpty()) Storage.ALL.put(name, depot);
+        reply(me, "Kho " + name + ": thêm " + added + ", tổng " + depot.chests().size() + " rương/thùng");
     }
 
     private static String blockId(Block block) { return BuiltInRegistries.BLOCK.getKey(block).toString(); }
@@ -279,6 +320,7 @@ public class BotMod implements ModInitializer {
         if (ids.isEmpty()) { reply(me, "Dùng: !bot khaithac <tên> <tên khối hoặc nhin> [số lượng]"); return; }
         String job = "khai thác " + String.join(", ", ids).replace("minecraft:", "");
         b.brain.start(job, s -> ids.contains(blockId(s.getBlock())), amount);
+        b.brain.order = "khaithac " + String.join(" ", ids);
         reply(me, "Bắt đầu " + job + " x" + amount);
     }
 
@@ -290,6 +332,7 @@ public class BotMod implements ModInitializer {
         if (b.brain.area == null) { reply(me, "Hãy đặt khu vực trước: !bot khuvuc <tên> x1 y1 z1 x2 y2 z2"); return; }
         int amount = a.length > 4 ? Math.max(1, Integer.parseInt(a[4])) : 64;
         b.brain.start(a[1] + " " + a[3], types.get(a[3]), amount);
+        b.brain.order = a[1] + " " + a[3];
         reply(me, "Bắt đầu: " + a[1] + " " + a[3] + " x" + amount);
     }
 
@@ -297,8 +340,15 @@ public class BotMod implements ModInitializer {
         MinecraftServer server = me.level().getServer();
         if (!name.matches("[A-Za-z0-9_]{3,16}")) { reply(me, "Tên gồm 3-16 chữ không dấu, số hoặc _"); return; }
         if (server.getPlayerList().getPlayerByName(name) != null) { reply(me, "Tên này đang được dùng"); return; }
+        spawn(server, me.level(), name, me.getX(), me.getY(), me.getZ(), me.getYRot());
+        reply(me, "Đã tạo bot " + name);
+        remember(server);
+    }
+
+    private static BotPlayer spawn(MinecraftServer server, ServerLevel level, String name,
+                                   double x, double y, double z, float yaw) {
         GameProfile profile = new GameProfile(UUIDUtil.createOfflinePlayerUUID(name), name);
-        BotPlayer bot = new BotPlayer(server, me.level(), profile);
+        BotPlayer bot = new BotPlayer(server, level, profile);
         server.getPlayerList().placeNewPlayer(new FakeConnection(), bot,
                 CommonListenerCookie.createInitial(profile, false));
         // nạp lại túi đồ đã lưu
@@ -307,12 +357,94 @@ public class BotMod implements ModInitializer {
                     .map(data -> TagValueInput.create(problems, bot.registryAccess(), data))
                     .ifPresent(bot::load);
         }
-        bot.teleportTo(me.level(), me.getX(), me.getY(), me.getZ(), Set.of(), me.getYRot(), 0, true);
+        bot.teleportTo(level, x, y, z, Set.of(), yaw, 0, true);
         bot.setGameMode(GameType.SURVIVAL);
         if (bot.getHealth() <= 0) bot.setHealth(bot.getMaxHealth());
         bot.deathTime = 0;
         BOTS.put(name, bot);
-        reply(me, "Đã tạo bot " + name);
+        return bot;
+    }
+
+    // ---------- Ghi nhớ ----------
+
+    private static boolean loaded = false; // chỉ ghi file sau khi đã đọc xong
+
+    private static void remember(MinecraftServer server) {
+        if (!loaded) return;
+        Memory.Saved saved = new Memory.Saved();
+        Storage.ALL.forEach((name, depot) -> {
+            Memory.SavedDepot d = new Memory.SavedDepot();
+            d.name = name;
+            d.dim = Memory.dim(depot.level());
+            depot.chests().forEach(p -> d.chests.add(Memory.pack(p)));
+            saved.depots.add(d);
+        });
+        BOTS.forEach((name, b) -> {
+            Memory.SavedBot m = new Memory.SavedBot();
+            m.name = name;
+            m.dim = Memory.dim(b.level());
+            m.x = b.getX(); m.y = b.getY(); m.z = b.getZ(); m.yaw = b.getYRot();
+            m.order = b.brain.order;
+            m.remaining = b.brain.remaining();
+            m.replant = b.brain.replant;
+            m.autoArmor = b.brain.autoArmor;
+            if (b.brain.fishSpot() != null) m.fishSpot = Memory.pack(b.brain.fishSpot());
+            Area area = b.brain.area;
+            if (area != null) {
+                m.areaDim = Memory.dim(area.level());
+                m.areaMin = Memory.pack(area.min());
+                m.areaMax = Memory.pack(area.max());
+            }
+            m.kho.addAll(b.brain.kho);
+            b.brain.placed.forEach(p -> m.placed.add(Memory.pack(p)));
+            saved.bots.add(m);
+        });
+        Memory.write(server, saved);
+    }
+
+    private static void restore(MinecraftServer server) {
+        Memory.Saved saved = Memory.read(server);
+        if (saved == null) return;
+        for (Memory.SavedDepot d : saved.depots) {
+            ServerLevel level = Memory.level(server, d.dim);
+            if (level == null) continue;
+            Storage.Depot depot = Storage.create(level);
+            d.chests.forEach(p -> depot.chests().add(Memory.unpack(p)));
+            Storage.ALL.put(d.name, depot);
+        }
+        for (Memory.SavedBot m : saved.bots) {
+            ServerLevel level = Memory.level(server, m.dim);
+            if (level == null || server.getPlayerList().getPlayerByName(m.name) != null) continue;
+            BotPlayer b = spawn(server, level, m.name, m.x, m.y, m.z, m.yaw);
+            b.brain.replant = m.replant;
+            b.brain.autoArmor = m.autoArmor;
+            b.brain.kho.addAll(m.kho);
+            if (m.areaMin != null && Memory.level(server, m.areaDim) != null) {
+                b.brain.area = new Area(Memory.level(server, m.areaDim),
+                        Memory.unpack(m.areaMin), Memory.unpack(m.areaMax));
+            }
+            if (m.order != null) resumeOrder(b, m);
+            m.placed.forEach(p -> b.brain.placed.add(Memory.unpack(p)));
+        }
+        loaded = true;
+    }
+
+    private static void resumeOrder(BotPlayer b, Memory.SavedBot m) {
+        String[] o = m.order.split(" ");
+        switch (o[0]) {
+            case "thuthap" -> b.brain.start(m.order, GATHER.get(o[1]), m.remaining);
+            case "dao" -> b.brain.start(m.order, ORES.get(o[1]), m.remaining);
+            case "khaithac" -> {
+                Set<String> ids = new HashSet<>(Arrays.asList(o).subList(1, o.length));
+                b.brain.start(m.order.replace("minecraft:", ""), s -> ids.contains(blockId(s.getBlock())), m.remaining);
+            }
+            case "daohet" -> b.brain.startAll();
+            case "cauca" -> b.brain.startFishing();
+            default -> { return; }
+        }
+        b.brain.order = m.order;
+        b.brain.resume(o[0].equals("daohet") ? 0 : m.remaining,
+                m.fishSpot == null ? null : Memory.unpack(m.fishSpot));
     }
 
     private static void remove(BotPlayer bot) {
