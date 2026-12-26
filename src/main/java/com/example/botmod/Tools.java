@@ -38,6 +38,9 @@ public final class Tools {
                 : state.is(BlockTags.MINEABLE_WITH_SHOVEL) ? ItemTags.SHOVELS : null;
         if (kind != null) {
             int best = find(bot, kind, state);
+            if (best < 0 && Storage.fetch(bot, s -> s.is(kind) && healthy(s) && works(s, state), 1)) {
+                best = find(bot, kind, state);
+            }
             if (best < 0 && craft(bot, kind, state)) best = find(bot, kind, state);
             if (best >= 0) { hold(bot, best); return true; }
         }
@@ -95,6 +98,7 @@ public final class Tools {
 
     /** Đổi 1 khúc gỗ thành 4 ván (gỗ sồi). */
     private static boolean logToPlanks(BotPlayer bot) {
+        need(bot, s -> s.is(ItemTags.LOGS), 1);
         for (ItemStack s : bot.getInventory().getNonEquipmentItems()) {
             if (!s.is(ItemTags.LOGS)) continue;
             s.shrink(1);
@@ -104,7 +108,12 @@ public final class Tools {
         return false;
     }
 
+    private static void need(BotPlayer bot, Predicate<ItemStack> match, int amount) {
+        Storage.fetch(bot, match, amount - count(bot, match));
+    }
+
     private static boolean ensurePlanks(BotPlayer bot, int need) {
+        need(bot, s -> s.is(ItemTags.PLANKS), need);
         while (count(bot, s -> s.is(ItemTags.PLANKS)) < need) {
             if (!logToPlanks(bot)) return false;
         }
@@ -113,7 +122,10 @@ public final class Tools {
 
     /** Cần câu: 3 gậy + 2 dây. */
     static boolean craftRod(BotPlayer bot) {
+        need(bot, s -> s.is(Items.STRING), 2);
         if (count(bot, s -> s.is(Items.STRING)) < 2) return false;
+        need(bot, s -> s.is(Items.STICK), 3);
+        need(bot, s -> s.is(Items.CRAFTING_TABLE), 1);
         if (count(bot, s -> s.is(Items.CRAFTING_TABLE)) == 0) {
             if (!ensurePlanks(bot, 4)) return false;
             take(bot, s -> s.is(ItemTags.PLANKS), 4);
@@ -134,6 +146,8 @@ public final class Tools {
     private static boolean craft(BotPlayer bot, TagKey<Item> kind, BlockState state) {
         int heads = kind == ItemTags.SHOVELS ? 1 : 3;
         // Bàn chế tạo: chế một lần rồi bot mang theo
+        need(bot, s -> s.is(Items.CRAFTING_TABLE), 1);
+        need(bot, s -> s.is(Items.STICK), 2);
         if (count(bot, s -> s.is(Items.CRAFTING_TABLE)) == 0) {
             if (!ensurePlanks(bot, 4)) return false;
             take(bot, s -> s.is(ItemTags.PLANKS), 4);
@@ -148,6 +162,8 @@ public final class Tools {
             Item result = kind == ItemTags.PICKAXES ? t.pickaxe() : kind == ItemTags.AXES ? t.axe() : t.shovel();
             if (!works(new ItemStack(result), state)) continue;
             boolean wood = t.pickaxe() == Items.WOODEN_PICKAXE;
+            // kim cương trong kho chung không tự đem chế
+            if (!wood && t.pickaxe() != Items.DIAMOND_PICKAXE) need(bot, t.material(), heads);
             if (wood ? !ensurePlanks(bot, heads) : count(bot, t.material()) < heads) continue;
             take(bot, t.material(), heads);
             take(bot, s -> s.is(Items.STICK), 2);

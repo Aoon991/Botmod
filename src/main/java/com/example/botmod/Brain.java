@@ -6,7 +6,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
-import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -15,7 +14,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -28,19 +26,14 @@ public class Brain {
     public String job = "đang rảnh";
     public Area area;
     public final Set<BlockPos> placed = new HashSet<>(); // khối bot tự đặt, không đào lại
-    public final Set<String> kho = new LinkedHashSet<>(); // tên các kho được gán
-    private final Deque<BlockPos> toVisit = new ArrayDeque<>();
-
     private Predicate<BlockState> wanted;
     public boolean replant;                 // bật/tắt trồng lại cây
     private boolean digAll, fishing;
     private BlockPos fishSpot;
     private int fishTicks, fishTry, reelDelay;
     private boolean hookWet; // phao đã từng chạm nước ở lần quăng này
-    private final Deque<BlockPos> supply = new ArrayDeque<>(); // rương cần ghé để lấy đồ làm cần câu
     private final Map<BlockPos, String> toPlant = new HashMap<>();
     private int remaining;
-    private boolean depositing;
     private BlockPos target, digging, lastDug;
     private float progress;
     private int pickupWait;
@@ -98,8 +91,7 @@ public class Brain {
     // ---------- Cử động ----------
     private float wantYaw, wantPitch, fallSpeed, jumpT;
     private boolean aiming;
-    private int pause, lidTicks;
-    private BlockPos lid;
+    private int pause;
     private Vec3 jumpFrom;
     private Pathfinder.Step jumpStep;
 
@@ -126,26 +118,6 @@ public class Brain {
 
     private boolean aligned() {
         return Math.abs(Mth.wrapDegrees(wantYaw - bot.getYRot())) < 12 && Math.abs(wantPitch - bot.getXRot()) < 12;
-    }
-
-    /** Mở nắp rương và chờ một chút. Trả về true khi có thể lấy/cất đồ. */
-    private boolean openChest(ServerLevel level, BlockPos chest) {
-        aim(Vec3.atCenterOf(chest));
-        if (!chest.equals(lid)) {
-            closeLid();
-            if (!aligned()) return false;
-            lid = chest;
-            lidTicks = 16;
-            swing();
-            level.blockEvent(chest, level.getBlockState(chest).getBlock(), 1, 1);
-        }
-        return lidTicks == 0 || --lidTicks == 0;
-    }
-
-    private void closeLid() {
-        if (lid != null) bot.level().blockEvent(lid, bot.level().getBlockState(lid).getBlock(), 1, 0);
-        lid = null;
-        lidTicks = 0;
     }
 
     /** Lúc rảnh thì nhìn người chơi đứng gần. */
@@ -195,44 +167,18 @@ public class Brain {
 
     public boolean mayClear(BlockState st) { return digAll && wanted != null && wanted.test(st); }
 
-    /** Mọi rương của các kho được gán, cùng thế giới với bot. */
-    public List<BlockPos> chests() {
-        List<BlockPos> all = new ArrayList<>();
-        for (String name : kho) {
-            Storage.Depot depot = Storage.ALL.get(name);
-            if (depot != null && depot.level() == bot.level()) all.addAll(depot.chests());
-        }
-        return all;
-    }
-
-    public void deposit() {
-        if (chests().isEmpty()) { BotMod.tell(bot, "chưa có kho. Dùng !bot gankho <bot> <kho>"); return; }
-        depositing = true;
-        target = null;
-        path.clear();
-        toVisit.clear();
-        chests().stream().sorted(Comparator.comparingDouble(p -> p.distSqr(bot.blockPosition()))).forEach(toVisit::add);
-    }
-
-    private int emptySlots() {
-        return (int) bot.getInventory().getNonEquipmentItems().stream().filter(ItemStack::isEmpty).count();
-    }
-
     public void stop() {
         if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
         wanted = null;
         order = null;
         digAll = fishing = false;
-        supply.clear();
         toPlant.clear();
-        closeLid();
         bot.setSprinting(false);
         bot.setShiftKeyDown(false);
         jumpFrom = null;
         aiming = false;
         pause = 0;
         if (bot.fishing != null) bot.fishing.discard();
-        depositing = false;
         target = digging = lastDug = null;
         pickupWait = 0;
         path.clear();
@@ -261,20 +207,11 @@ public class Brain {
             }
             return;
         }
-        if (depositing) { tickDeposit(); return; }
+        if ((wanted != null || fishing) && bot.tickCount % 20 == 1) restock();
         if (fishing) { tickFish(); return; }
         if (bot.tickCount % 20 == 0) plantSaplings();
         if (wanted == null) { lookAround(); return; }
-        if (remaining <= 0) {
-            finish("đã làm xong: " + job);
-            if (!chests().isEmpty()) deposit();
-            return;
-        }
-        // Túi gần đầy (còn 3 ô trở xuống): đi cất rồi quay lại làm tiếp
-        if (emptySlots() <= 3) {
-            if (!chests().isEmpty()) { deposit(); return; }
-            if (emptySlots() == 0) { finish("túi đầy mà chưa có kho, tôi dừng lại"); return; }
-        }
+        if (remaining <= 0) { finish("đã làm xong: " + job); return; }
         ServerLevel level = bot.level();
         if (area == null || area.level() != level) { finish("tôi không ở cùng thế giới với khu vực"); return; }
         if (target == null || !wanted.test(level.getBlockState(target))) {
@@ -406,52 +343,35 @@ public class Brain {
         return true;
     }
 
-    private void tickDeposit() {
-        ServerLevel level = bot.level();
-        BlockPos chest = toVisit.peek();
-        if (chest == null) { finish("kho đã đầy hoặc không tới được, tôi dừng lại"); return; }
-        var container = HopperBlockEntity.getContainerAt(level, chest);
-        if (container == null) { toVisit.poll(); path.clear(); return; }
-        if (!Pathfinder.inReach(bot.blockPosition(), chest) || !path.isEmpty()) {
-            if (path.isEmpty() && !plan(level, chest)) { toVisit.poll(); return; }
-            walk();
-            return;
-        }
-        if (!openChest(level, chest)) return;
-        toVisit.poll();
-        int leftover = store(container);
-        closeLid();
-        if (leftover > 0) return; // còn đồ thừa: sang rương tiếp theo
-        depositing = false;
-        BotMod.tell(bot, "đã cất đồ vào kho");
-        if (wanted == null && !fishing) job = "đang rảnh";
+    // ---------- Lấy đồ từ kho chung ----------
+
+    /** Hết khối bắc cầu thì lấy thêm từ kho. */
+    private void restock() {
+        int have = Safety.blocks(bot);
+        if (have < 8) Storage.fetch(bot, Safety::isBuilding, 32 - have);
     }
 
-    /** Cất đồ, chỉ giữ công cụ tốt và một ít vật liệu. Trả về số món không cất được. */
-    private int store(Container container) {
-        boolean rod = false;
-        int saplings = 16, blocks = 32, logs = 8, planks = 16, sticks = 8, food = 16, leftover = 0;
-        for (ItemStack s : bot.getInventory().getNonEquipmentItems()) {
-            if (s.isEmpty() || s.is(Items.CRAFTING_TABLE)) continue;
-            if (Tools.healthy(s)) {
-                if (s.is(ItemTags.PICKAXES) || s.is(ItemTags.AXES) || s.is(ItemTags.SHOVELS)
-                        || s.is(ItemTags.SWORDS)) continue;
-                if (s.is(Items.FISHING_ROD) && !rod) { rod = true; continue; }
-            }
-            int keep = 0;
-            if (isSapling(itemPath(s))) { keep = Math.min(saplings, s.getCount()); saplings -= keep; }
-            else if (s.has(DataComponents.FOOD)) { keep = Math.min(food, s.getCount()); food -= keep; }
-            else if (Safety.isBuilding(s)) { keep = Math.min(blocks, s.getCount()); blocks -= keep; }
-            else if (s.is(ItemTags.LOGS)) { keep = Math.min(logs, s.getCount()); logs -= keep; }
-            else if (s.is(ItemTags.PLANKS)) { keep = Math.min(planks, s.getCount()); planks -= keep; }
-            else if (s.is(Items.STICK)) { keep = Math.min(sticks, s.getCount()); sticks -= keep; }
-            int excess = s.getCount() - keep;
-            if (excess <= 0) continue;
-            int rest = HopperBlockEntity.addItem(null, container, s.copyWithCount(excess), null).getCount();
-            s.shrink(excess - rest);
-            leftover += rest;
+    private static boolean safeFood(ItemStack s) {
+        if (!s.has(DataComponents.FOOD)) return false;
+        String n = itemPath(s);
+        return !(n.equals("rotten_flesh") || n.equals("spider_eye") || n.equals("pufferfish")
+                || n.equals("poisonous_potato") || n.equals("chorus_fruit") || n.contains("golden"));
+    }
+
+    /** Ô giáp trống thì lấy món tốt nhất trong kho. */
+    private void fetchArmor() {
+        for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+            if (!bot.getItemBySlot(slot).isEmpty()) continue;
+            Predicate<ItemStack> fits = s -> {
+                var e = s.get(DataComponents.EQUIPPABLE);
+                return e != null && e.slot() == slot && rank(s) > 0 && Tools.healthy(s);
+            };
+            if (Tools.count(bot, fits) > 0) continue;
+            Storage.ALL.stream().map(e -> e.item).filter(i -> !i.isEnchanted() && fits.test(i))
+                    .max(Comparator.comparingInt(Brain::rank))
+                    .ifPresent(best -> Storage.fetch(bot, i -> ItemStack.isSameItemSameComponents(i, best), 1));
         }
-        return leftover;
     }
 
     private static String itemPath(ItemStack s) {
@@ -475,6 +395,8 @@ public class Brain {
             BlockPos p = spot.getKey();
             if (!replant || area == null || !area.contains(level, p) || !Pathfinder.inReach(bot.blockPosition(), p)
                     || !level.getBlockState(p).canBeReplaced()) continue;
+            Predicate<ItemStack> same = s -> itemPath(s).equals(spot.getValue());
+            if (Tools.count(bot, same) == 0) Storage.fetch(bot, same, 8);
             for (ItemStack s : bot.getInventory().getNonEquipmentItems()) {
                 if (s.isEmpty() || !itemPath(s).equals(spot.getValue())) continue;
                 BlockState sapling = Block.byItem(s.getItem()).defaultBlockState();
@@ -494,11 +416,6 @@ public class Brain {
 
     private void tickFish() {
         ServerLevel level = bot.level();
-        if (!supply.isEmpty()) { fetchSupplies(level); return; }
-        if (emptySlots() <= 3) {
-            if (chests().isEmpty()) { if (emptySlots() == 0) finish("túi đầy mà chưa có kho"); }
-            else { if (bot.fishing != null) bot.fishing.discard(); deposit(); return; }
-        }
         if (!Pathfinder.inReach(bot.blockPosition(), fishSpot) || !path.isEmpty()) {
             if (path.isEmpty() && !plan(level, fishSpot)) { finish("không quay lại được chỗ câu"); return; }
             walk();
@@ -573,51 +490,10 @@ public class Brain {
             }
         }
         if (bot.fishing != null) bot.fishing.discard();
+        if (Storage.fetch(bot, s -> s.is(Items.FISHING_ROD) && Tools.healthy(s), 1)) return false;
         if (Tools.craftRod(bot)) return false;
-        if (chests().isEmpty()) {
-            finish("cần câu sắp hỏng, thiếu 3 gậy + 2 dây và chưa có kho");
-        } else {
-            supply.addAll(chests());
-        }
+        finish("hết cần câu, kho chung không có cần hay đủ 3 gậy + 2 dây");
         return false;
-    }
-
-    private void fetchSupplies(ServerLevel level) {
-        BlockPos chest = supply.peek();
-        var container = HopperBlockEntity.getContainerAt(level, chest);
-        if (container == null) { supply.poll(); path.clear(); return; }
-        if (!Pathfinder.inReach(bot.blockPosition(), chest) || !path.isEmpty()) {
-            if (path.isEmpty() && !plan(level, chest)) { supply.poll(); return; }
-            walk();
-            return;
-        }
-        if (!openChest(level, chest)) return;
-        supply.poll();
-        closeLid();
-        if (!takeFrom(container, s -> s.is(Items.FISHING_ROD) && Tools.healthy(s), 1)) {
-            takeFrom(container, s -> s.is(Items.STRING), 2 - Tools.count(bot, s -> s.is(Items.STRING)));
-            takeFrom(container, s -> s.is(Items.STICK), 3 - Tools.count(bot, s -> s.is(Items.STICK)));
-            takeFrom(container, s -> s.is(ItemTags.LOGS), 2 - Tools.count(bot, s -> s.is(ItemTags.LOGS)));
-            if (!Tools.craftRod(bot)) {
-                if (supply.isEmpty()) finish("kho không có cần câu hay đủ nguyên liệu");
-                return;
-            }
-        }
-        supply.clear();
-    }
-
-    private boolean takeFrom(Container container, Predicate<ItemStack> match, int amount) {
-        boolean took = false;
-        for (int i = 0; i < container.getContainerSize() && amount > 0; i++) {
-            ItemStack s = container.getItem(i);
-            if (s.isEmpty() || !match.test(s) || emptySlots() == 0) continue;
-            ItemStack part = container.removeItem(i, Math.min(amount, s.getCount()));
-            amount -= part.getCount();
-            bot.getInventory().add(part);
-            took = true;
-        }
-        container.setChanged();
-        return took;
     }
 
     /** Mặt nước cách 3-6 ô; mỗi lần quăng trượt thì chọn ô khác. */
@@ -644,7 +520,9 @@ public class Brain {
     /** Tự ăn khi đói và đánh quái đứng sát. */
     private void survive() {
         if (bot.isUsingItem()) return;
+        if (autoArmor && bot.tickCount % 100 == 7) fetchArmor();
         if (bot.tickCount % 40 == 0 && bot.getFoodData().getFoodLevel() < 14) {
+            if (Tools.count(bot, Brain::safeFood) == 0) Storage.fetch(bot, Brain::safeFood, 16);
             var items = bot.getInventory().getNonEquipmentItems();
             for (int i = 0; i < items.size(); i++) {
                 if (items.get(i).has(DataComponents.FOOD)) {
@@ -658,6 +536,9 @@ public class Brain {
             var mobs = bot.level().getEntitiesOfClass(Monster.class, bot.getBoundingBox().inflate(2.5),
                     m -> m.isAlive() && bot.hasLineOfSight(m));
             if (!mobs.isEmpty()) {
+                if (Tools.count(bot, s -> s.is(ItemTags.SWORDS)) == 0) {
+                    Storage.fetch(bot, s -> s.is(ItemTags.SWORDS) && Tools.healthy(s), 1);
+                }
                 var items = bot.getInventory().getNonEquipmentItems();
                 for (int i = 0; i < items.size(); i++) { // có kiếm thì cầm kiếm
                     if (items.get(i).is(ItemTags.SWORDS)) { Tools.hold(bot, i); break; }

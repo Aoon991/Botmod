@@ -20,7 +20,7 @@ import java.util.function.Supplier;
 public class BotScreen extends Screen {
     private static final String[] TABS = {"Bot", "Khu vực", "Công việc", "Túi đồ", "Kho"};
     private static BotScreen current;
-    private static Net.Snapshot data = new Net.Snapshot("", List.of(), List.of());
+    private static Net.Snapshot data = new Net.Snapshot("", List.of(), new Net.Page(List.of(), 0, 1, true));
     private static int tab = 0;
     private static String selected = "";
     // giữ nội dung đã nhập khi đổi tab hoặc đóng bảng
@@ -31,9 +31,10 @@ public class BotScreen extends Screen {
     private final List<Label> labels = new ArrayList<>();
     private final EditBox[] coordBoxes = new EditBox[6];
     private int left, ticks;
-    private Button replantButton, assignButton, armorButton;
-    private static String depotName = "", itemKey = "";
-    private static int chestIndex = 0;
+    private Button replantButton, armorButton, pickupButton;
+    private final List<Button[]> rowButtons = new ArrayList<>();
+    private static String itemKey = "", query = "", takeAmount = "64";
+    private static int stockPage = 0;
     private static List<ItemStack> stacks = List.of();
 
     public BotScreen() { super(Component.literal("Bảng điều khiển bot")); }
@@ -96,8 +97,11 @@ public class BotScreen extends Screen {
         if (replantButton != null) {
             replantButton.setMessage(Component.literal(bot() != null && bot().replant() ? "Trồng: BẬT" : "Trồng: TẮT"));
         }
-        if (assignButton != null) {
-            assignButton.setMessage(Component.literal(assigned() ? "Bỏ gán khỏi bot này" : "Gán cho bot này"));
+        if (pickupButton != null) {
+            pickupButton.setMessage(Component.literal(data.stock().autoPickup() ? "Tự hút: BẬT" : "Tự hút: TẮT"));
+        }
+        for (int i = 0; i < rowButtons.size(); i++) {
+            for (Button b : rowButtons.get(i)) b.visible = i < data.stock().rows().size();
         }
         if (armorButton != null) {
             armorButton.setMessage(Component.literal(bot() != null && bot().autoArmor() ? "Tháo giáp" : "Tự mặc giáp"));
@@ -114,7 +118,8 @@ public class BotScreen extends Screen {
         current = this;
         labels.clear();
         replantButton = null;
-        assignButton = null;
+        pickupButton = null;
+        rowButtons.clear();
         armorButton = null;
         left = width / 2 - 155;
         for (int i = 0; i < TABS.length; i++) {
@@ -140,6 +145,7 @@ public class BotScreen extends Screen {
     static void receiveItems(String key, List<ItemStack> list) {
         itemKey = key;
         stacks = list;
+        if (current != null) current.refresh();
     }
 
     /** Hỏi server dữ liệu mới, kèm vật phẩm nếu đang ở tab Túi đồ hoặc Kho. */
@@ -150,44 +156,20 @@ public class BotScreen extends Screen {
 
     private String viewKey() {
         if (tab == 3 && bot() != null) return "view bot " + selected;
-        if (tab == 4 && depot() != null) return "view kho " + depotName + " " + chestIndex;
+        if (tab == 4) return ("view kho " + stockPage + " " + query.trim()).trim();
         return "";
     }
-
-    private static Net.DepotInfo depot() {
-        for (Net.DepotInfo d : data.depots()) if (d.name().equals(depotName)) return d;
-        if (data.depots().isEmpty()) return null;
-        depotName = data.depots().get(0).name();
-        chestIndex = 0;
-        return data.depots().get(0);
-    }
-
-    private void cycleDepot(int step) {
-        int n = data.depots().size();
-        if (n == 0) return;
-        int i = 0;
-        for (int k = 0; k < n; k++) if (data.depots().get(k).name().equals(depotName)) i = k;
-        depotName = data.depots().get(Math.floorMod(i + step, n)).name();
-        chestIndex = 0;
-        refresh();
-        request();
-    }
-
-    private void cycleChest(int step) {
-        if (depot() == null || depot().chests().isEmpty()) return;
-        chestIndex = Math.floorMod(chestIndex + step, depot().chests().size());
-        refresh();
-        request();
-    }
-
-    private static boolean assigned() { return bot() != null && bot().kho().contains(depotName); }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics) {
         super.extractRenderState(graphics);
         String view = viewKey();
         if (view.isEmpty() || !view.equals(itemKey)) return;
-        int top = tab == 3 ? 66 : 94;
+        if (tab == 4) { // biểu tượng ở đầu mỗi dòng
+            for (int i = 0; i < stacks.size(); i++) graphics.item(stacks.get(i), left, 73 + i * 20);
+            return;
+        }
+        int top = 66;
         int mouseX = (int) graphics.mouseX(), mouseY = (int) graphics.mouseY();
         for (int i = 0; i < stacks.size(); i++) { // rương thường 3 hàng, rương đôi 6 hàng, túi 4 hàng
             int x = left + 74 + (i % 9) * 18, y = top + (i / 9) * 18;
@@ -243,7 +225,7 @@ public class BotScreen extends Screen {
         }
         button("Lưu khu vực cho bot", 0, 128, 310, () -> {
             for (String v : COORDS) if (!v.trim().matches("-?\\d{1,8}")) {
-                data = new Net.Snapshot("Hãy điền đủ 6 số", data.bots(), data.depots());
+                data = new Net.Snapshot("Hãy điền đủ 6 số", data.bots(), data.stock());
                 refresh();
                 return;
             }
@@ -284,20 +266,35 @@ public class BotScreen extends Screen {
     }
 
     private void chestTab() {
-        button("<", 0, 50, 20, () -> cycleDepot(-1));
-        label(24, 55, () -> depot() == null ? "Chưa có kho" : "Kho: " + depotName);
-        button(">", 132, 50, 20, () -> cycleDepot(1));
-        assignButton = button("Gán cho bot", 156, 50, 154, () -> {
-            if (depot() != null) act(assigned() ? "bokho" : "gankho", depotName);
-        });
-        button("<", 0, 71, 20, () -> cycleChest(-1));
-        label(24, 76, () -> depot() == null || depot().chests().isEmpty() ? ""
-                : (chestIndex + 1) + "/" + depot().chests().size() + "  "
-                + depot().chests().get(Math.min(chestIndex, depot().chests().size() - 1)));
-        button(">", 290, 71, 20, () -> cycleChest(1));
-        label(0, 120, () -> depot() == null ? "Tạo kho: nhìn vào rương, gõ !bot kho <tên kho>" : "");
-        button("Cất đồ ngay", 0, 206, 153, () -> act("cat", ""));
-        button("Xóa kho này", 157, 206, 153, () -> { if (depot() != null) send("kho " + depotName + " xoa"); });
+        EditBox search = box(0, 50, 126, query, "Tìm", v -> { query = v; stockPage = 0; request(); });
+        search.setHint(Component.literal("Tìm vật phẩm"));
+        box(130, 50, 56, takeAmount, "Số lượng lấy", v -> takeAmount = v);
+        button("<", 192, 50, 18, () -> { stockPage = Math.max(0, stockPage - 1); request(); });
+        label(218, 55, () -> "Trang " + (data.stock().page() + 1) + "/" + data.stock().pages());
+        button(">", 292, 50, 18, () -> { stockPage = Math.min(data.stock().pages() - 1, stockPage + 1); request(); });
+        for (int i = 0; i < 6; i++) {
+            int k = i, y = 72 + i * 20;
+            label(20, y + 5, () -> k < stacks.size() && k < data.stock().rows().size()
+                    ? font.plainSubstrByWidth("x" + data.stock().rows().get(k).count() + "  "
+                    + stacks.get(k).getHoverName().getString(), 196) : "");
+            rowButtons.add(new Button[]{
+                    button("Lấy", 220, y, 38, () -> takeRow(k, takeAmount.trim())),
+                    button("1 stack", 262, y, 48, () -> takeRow(k, "stack"))});
+        }
+        button("Hút túi đồ", 0, 196, 100, () -> stock("khohut tui"));
+        button("Hút đồ đang cầm", 104, 196, 102, () -> stock("khohut tay"));
+        pickupButton = button("Tự hút: BẬT", 210, 196, 100, () -> stock("khotudong"));
+    }
+
+    private void takeRow(int k, String amount) {
+        if (k < data.stock().rows().size() && !amount.isEmpty()) {
+            stock("kholay " + data.stock().rows().get(k).id() + " " + amount);
+        }
+    }
+
+    private void stock(String line) {
+        send(line);
+        request();
     }
 
     @Override

@@ -28,9 +28,10 @@ public final class Net {
         @Override public CustomPacketPayload.Type<State> type() { return TYPE; }
     }
 
-    public record Info(String name, String job, int hp, int food, String pos, String area, List<String> kho, boolean replant, int armor, boolean autoArmor) {}
-    public record DepotInfo(String name, List<String> chests) {}
-    public record Snapshot(String message, List<Info> bots, List<DepotInfo> depots) {}
+    public record Info(String name, String job, int hp, int food, String pos, String area, boolean replant, int armor, boolean autoArmor) {}
+    public record Row(long id, long count) {}
+    public record Page(List<Row> rows, int page, int pages, boolean autoPickup) {}
+    public record Snapshot(String message, List<Info> bots, Page stock) {}
 
     public record Items(String key, List<ItemStack> stacks) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<Items> TYPE =

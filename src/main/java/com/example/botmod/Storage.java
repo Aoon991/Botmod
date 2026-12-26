@@ -1,48 +1,114 @@
 package com.example.botmod;
 
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.entity.BarrelBlockEntity;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.ChestType;
+import com.google.gson.JsonElement;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
+import java.util.function.Predicate;
 
-/** Các kho có tên, độc lập với bot. Một kho dùng cho nhiều bot, một bot dùng nhiều kho. */
+/** Kho chung vô hạn cho người chơi và bot. */
 public final class Storage {
-    public record Depot(ServerLevel level, List<BlockPos> chests) {}
-    public static final Map<String, Depot> ALL = new LinkedHashMap<>();
-
-    public static boolean isDouble(ServerLevel level, BlockPos p) {
-        BlockState s = level.getBlockState(p);
-        return s.getBlock() instanceof ChestBlock && s.getValue(ChestBlock.TYPE) != ChestType.SINGLE;
+    public static final class Entry {
+        public final long id;
+        public final ItemStack item; // mẫu, số lượng luôn là 1
+        public long count;
+        Entry(long id, ItemStack item, long count) { this.id = id; this.item = item; this.count = count; }
     }
 
-    /** Thêm rương/thùng; rương đôi chỉ tính một lần. */
-    public static boolean add(Depot depot, BlockPos p) {
-        ServerLevel level = depot.level();
-        var entity = level.getBlockEntity(p);
-        if (!(entity instanceof ChestBlockEntity || entity instanceof BarrelBlockEntity)) return false;
-        if (depot.chests().contains(p)) return false;
-        if (isDouble(level, p)
-                && depot.chests().contains(p.relative(ChestBlock.getConnectedDirection(level.getBlockState(p))))) {
-            return false;
+    public static final List<Entry> ALL = new ArrayList<>();
+    public static final Set<String> NO_PICKUP = new HashSet<>(); // người chơi đã tắt tự hút
+    private static final List<Memory.SavedItem> UNREADABLE = new ArrayList<>(); // giữ lại để không mất đồ
+    private static long nextId = 1;
+    public static boolean ready = false; // chỉ nhận đồ khi đã đọc file xong
+
+    public static void add(ItemStack stack) { add(stack, stack.getCount()); stack.setCount(0); }
+
+    private static void add(ItemStack stack, long amount) {
+        if (stack.isEmpty() || amount <= 0) return;
+        for (Entry e : ALL) {
+            if (ItemStack.isSameItemSameComponents(e.item, stack)) { e.count += amount; return; }
         }
-        depot.chests().add(p.immutable());
+        ALL.add(new Entry(nextId++, stack.copyWithCount(1), amount));
+    }
+
+    private static int move(Entry e, int amount, Inventory to) {
+        int moved = 0;
+        while (moved < amount && e.count > 0) {
+            int n = (int) Math.min(Math.min(amount - moved, e.count), e.item.getMaxStackSize());
+            ItemStack part = e.item.copyWithCount(n);
+            to.add(part);
+            int done = n - part.getCount();
+            if (done <= 0) break;
+            moved += done;
+            e.count -= done;
+        }
+        if (e.count <= 0) ALL.remove(e);
+        return moved;
+    }
+
+    public static int take(long id, int amount, Inventory to) {
+        for (Entry e : ALL) if (e.id == id) return move(e, amount, to);
+        return 0;
+    }
+
+    /** Bot lấy đồ từ kho. Không đụng tới đồ đã phù phép. */
+    public static boolean fetch(BotPlayer bot, Predicate<ItemStack> match, int amount) {
+        if (!ready || amount <= 0) return false;
+        int got = 0;
+        for (Entry e : new ArrayList<>(ALL)) {
+            if (got >= amount) break;
+            if (!e.item.isEnchanted() && match.test(e.item)) got += move(e, amount - got, bot.getInventory());
+        }
+        return got > 0;
+    }
+
+    /** Đồ vừa nhặt đi thẳng vào kho. Trả về true nếu đã hút. */
+    public static boolean absorb(ItemEntity entity, Player player) {
+        if (!ready || !(player instanceof ServerPlayer p) || entity.isRemoved() || entity.hasPickUpDelay()
+                || p.isSpectator() || p.isCreative()) return false;
+        if (!(p instanceof BotPlayer) && NO_PICKUP.contains(p.getStringUUID())) return false;
+        ItemStack stack = entity.getItem();
+        if (stack.isEmpty()) return false;
+        p.take(entity, stack.getCount()); // hiệu ứng vật phẩm bay vào người
+        add(stack.copy());
+        entity.discard();
         return true;
     }
 
-    public static String label(ServerLevel level, BlockPos p) {
-        var entity = level.getBlockEntity(p);
-        String kind = isDouble(level, p) ? "Rương đôi" : entity instanceof BarrelBlockEntity ? "Thùng"
-                : entity instanceof ChestBlockEntity ? "Rương" : "Đã mất";
-        return kind + " (" + p.toShortString() + ")";
+    static void save(MinecraftServer server, Memory.Saved saved) {
+        var ops = server.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+        for (Entry e : ALL) {
+            Optional<JsonElement> json = ItemStack.CODEC.encodeStart(ops, e.item).result();
+            if (json.isPresent()) saved.items.add(new Memory.SavedItem(json.get(), e.count));
+            else LoggerFactory.getLogger("botmod").error("Không lưu được vật phẩm {}", e.item);
+        }
+        saved.items.addAll(UNREADABLE);
+        saved.noPickup.addAll(NO_PICKUP);
     }
 
-    public static Depot create(ServerLevel level) { return new Depot(level, new ArrayList<>()); }
+    static void load(MinecraftServer server, Memory.Saved saved) {
+        clear();
+        var ops = server.registryAccess().createSerializationContext(JsonOps.INSTANCE);
+        for (Memory.SavedItem s : saved.items) {
+            Optional<ItemStack> item = ItemStack.CODEC.parse(ops, s.stack).result();
+            if (item.isPresent()) add(item.get(), s.count);
+            else UNREADABLE.add(s);
+        }
+        NO_PICKUP.addAll(saved.noPickup);
+        ready = true;
+    }
+
+    static void clear() {
+        ready = false;
+        ALL.clear();
+        UNREADABLE.clear();
+        NO_PICKUP.clear();
+    }
 }

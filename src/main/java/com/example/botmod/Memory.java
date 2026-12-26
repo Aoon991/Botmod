@@ -1,6 +1,7 @@
 package com.example.botmod;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -17,11 +18,13 @@ import java.util.List;
 public final class Memory {
     public static class Saved {
         public List<SavedBot> bots = new ArrayList<>();
-        public List<SavedDepot> depots = new ArrayList<>();
+        public List<SavedItem> items = new ArrayList<>();
+        public List<String> noPickup = new ArrayList<>();
     }
-    public static class SavedDepot {
-        public String name, dim;
-        public List<int[]> chests = new ArrayList<>();
+    public static class SavedItem {
+        public JsonElement stack;
+        public long count;
+        public SavedItem(JsonElement stack, long count) { this.stack = stack; this.count = count; }
     }
     public static class SavedBot {
         public String name, dim, order, areaDim;
@@ -30,7 +33,6 @@ public final class Memory {
         public int remaining;
         public boolean replant, autoArmor = true;
         public int[] areaMin, areaMax, fishSpot;
-        public List<String> kho = new ArrayList<>();
         public List<int[]> placed = new ArrayList<>();
     }
 
