@@ -1,0 +1,84 @@
+package com.example.botmod;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.*;
+
+/** Tìm đường A*: đi bộ, lên/xuống bậc, đào xuyên qua khối tự nhiên. */
+public final class Pathfinder {
+    /** clear = các ô phải trống trước khi bước tới pos. */
+    public record Step(BlockPos pos, List<BlockPos> clear) {}
+    private record Node(BlockPos pos, Node parent, List<BlockPos> clear, double g, double f) {}
+
+    public static boolean passable(ServerLevel level, BlockPos p) {
+        return level.getBlockState(p).getCollisionShape(level, p).isEmpty() && level.getFluidState(p).isEmpty();
+    }
+
+    /** Chỉ đào khối tự nhiên, trong khu vực, và khi xử lý được chất lỏng xung quanh. */
+    public static boolean diggable(BotPlayer bot, BlockPos p) {
+        ServerLevel level = bot.level();
+        Area area = bot.brain.area;
+        if (area == null || !area.contains(level, p) || !level.getFluidState(p).isEmpty()) return false;
+        BlockState s = level.getBlockState(p);
+        boolean natural = s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
+                || s.is(BlockTags.DIRT) || s.is(Blocks.GRASS_BLOCK) || s.is(BlockTags.SAND)
+                || s.is(BlockTags.LEAVES) || s.is(Blocks.GRAVEL) || s.is(Blocks.SANDSTONE) || Brain.isOre(s);
+        return (natural || bot.brain.placed.contains(p)) && Safety.canSecure(bot, p);
+    }
+
+    public static boolean inReach(BlockPos feet, BlockPos target) {
+        return Vec3.atBottomCenterOf(feet).add(0, 1.62, 0).distanceTo(Vec3.atCenterOf(target)) <= 4.5;
+    }
+
+    public static List<Step> find(BotPlayer bot, BlockPos target) {
+        ServerLevel level = bot.level();
+        BlockPos start = bot.blockPosition();
+        PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
+        Set<BlockPos> closed = new HashSet<>();
+        open.add(new Node(start, null, List.of(), 0, 0));
+        while (!open.isEmpty() && closed.size() < 20000) {
+            Node n = open.poll();
+            if (!closed.add(n.pos())) continue;
+            if (inReach(n.pos(), target)) {
+                LinkedList<Step> path = new LinkedList<>();
+                for (Node c = n; c.parent() != null; c = c.parent()) path.addFirst(new Step(c.pos(), c.clear()));
+                return path;
+            }
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                BlockPos side = n.pos().relative(d);
+                add(bot, open, n, side, List.of(side.above(), side), target);
+                add(bot, open, n, side.above(), List.of(n.pos().above(2), side.above(2), side.above()), target);
+                add(bot, open, n, side.below(), List.of(side.above(), side, side.below()), target);
+            }
+            add(bot, open, n, n.pos().below(), List.of(n.pos().below()), target);
+        }
+        return null;
+    }
+
+    private static void add(BotPlayer bot, PriorityQueue<Node> open, Node from, BlockPos to,
+                            List<BlockPos> cells, BlockPos target) {
+        ServerLevel level = bot.level();
+        if (!level.hasChunkAt(to) || to.getY() <= level.getMinY()) return;
+        double cost = 1;
+        BlockPos floor = to.below();
+        if (level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
+            // thiếu chỗ đứng: bắc khối nếu được
+            if (bot.brain.area == null || !bot.brain.area.contains(level, floor)
+                    || !level.getBlockState(floor).canBeReplaced() || Safety.blocks(bot) == 0) return;
+            cost += 3;
+        }
+        for (BlockPos c : cells) {
+            if (passable(level, c)) continue;
+            if (!diggable(bot, c)) return;
+            cost += 4;
+        }
+        double g = from.g() + cost;
+        open.add(new Node(to, from, cells, g, g + Math.sqrt(to.distSqr(target))));
+    }
+}
