@@ -15,7 +15,7 @@ public class BotClient implements ClientModInitializer {
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("botmod", "main"));
         // Phím mặc định G, đổi được trong Options > Controls
         KeyMapping open = KeyMappingHelper.registerKeyMapping(
-                new KeyMapping("key.botmod.panel", InputConstants.G, category));
+                new KeyMapping("key.botmod.panel", InputConstants.KEY_G, category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (open.consumeClick()) {
                 if (client.player != null) client.gui.setScreen(new BotScreen());
