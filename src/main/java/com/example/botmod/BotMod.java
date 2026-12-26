@@ -192,12 +192,16 @@ public class BotMod implements ModInitializer {
                     || e.item.getHoverName().getString().toLowerCase(Locale.ROOT).contains(query)
                     || BuiltInRegistries.ITEM.getKey(e.item.getItem()).getPath().contains(query.replace(' ', '_')))
                     .toList();
-            int pages = Math.max(1, (found.size() + 5) / 6);
+            Map<String, List<Storage.Entry>> groups = new LinkedHashMap<>();
+            found.forEach(e -> groups.computeIfAbsent(Storage.groupKey(e), k -> new ArrayList<>()).add(e));
+            List<List<Storage.Entry>> lines = new ArrayList<>(groups.values());
+            int pages = Math.max(1, (lines.size() + 5) / 6);
             int page = Math.max(0, Math.min(pages - 1, Integer.parseInt(a[2])));
             List<Net.Row> rows = new ArrayList<>();
-            for (Storage.Entry e : found.subList(page * 6, Math.min(found.size(), page * 6 + 6))) {
-                stacks.add(e.item.copy());
-                rows.add(new Net.Row(e.id, e.count));
+            for (List<Storage.Entry> group : lines.subList(page * 6, Math.min(lines.size(), page * 6 + 6))) {
+                Storage.Entry best = group.stream().min(Storage.BEST_FIRST).orElseThrow();
+                stacks.add(best.item.copy());
+                rows.add(new Net.Row(best.id, group.stream().mapToLong(e -> e.count).sum()));
             }
             PAGES.put(me.getUUID(), new Net.Page(rows, page, pages, true));
         }

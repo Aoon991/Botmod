@@ -2,12 +2,14 @@ package com.example.botmod;
 
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
@@ -53,8 +55,28 @@ public final class Storage {
         return moved;
     }
 
+    /** Đồ không xếp chồng cùng tên được gộp một dòng (sách phù phép để riêng). */
+    public static String groupKey(Entry e) {
+        if (e.item.getMaxStackSize() > 1 || e.item.is(Items.ENCHANTED_BOOK)) return "#" + e.id;
+        return BuiltInRegistries.ITEM.getKey(e.item.getItem()) + "|" + e.item.getHoverName().getString();
+    }
+
+    /** Thứ tự lấy ra: đồ phù phép trước, rồi đồ còn bền nhất. */
+    public static final Comparator<Entry> BEST_FIRST = Comparator
+            .comparing((Entry e) -> !e.item.isEnchanted())
+            .thenComparingInt(e -> e.item.getDamageValue());
+
     public static int take(long id, int amount, Inventory to) {
-        for (Entry e : ALL) if (e.id == id) return move(e, amount, to);
+        for (Entry first : ALL) {
+            if (first.id != id) continue;
+            String key = groupKey(first);
+            int moved = 0;
+            for (Entry e : ALL.stream().filter(x -> groupKey(x).equals(key)).sorted(BEST_FIRST).toList()) {
+                if (moved >= amount) break;
+                moved += move(e, amount - moved, to);
+            }
+            return moved;
+        }
         return 0;
     }
 

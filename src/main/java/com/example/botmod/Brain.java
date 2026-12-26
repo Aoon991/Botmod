@@ -85,7 +85,7 @@ public class Brain {
     public void takeOffArmor() {
         autoArmor = false;
         for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST,
-                EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
+                EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND}) {
             ItemStack worn = bot.getItemBySlot(slot);
             if (!worn.isEmpty() && bot.getInventory().add(worn.copy())) bot.setItemSlot(slot, ItemStack.EMPTY);
         }
@@ -100,53 +100,73 @@ public class Brain {
 
     // ---------- Tự vệ trước quái tầm xa ----------
     private LivingEntity threat;
-    private int fightTicks, attackWait, ignoredId = -1;
+    private int fightTicks, attackWait, goldenWait, ignoredId = -1;
     private boolean warnedNoTool;
 
-    /** Đang bị quái bắn thì tiêu diệt nó trước. Trả về true khi đang chiến đấu. */
+    private boolean ranged(LivingEntity mob) {
+        return mob instanceof RangedAttackMob || bot.distanceTo(mob) > 4;
+    }
+
+    /** Ưu tiên quái bắn xa, sau đó tới quái áp sát. */
+    private LivingEntity findThreat() {
+        LivingEntity by = bot.getLastHurtByMob();
+        boolean valid = by != null && by.isAlive() && by instanceof Enemy && by.getId() != ignoredId
+                && by.level() == bot.level() && bot.distanceTo(by) < 32;
+        if (valid && ranged(by)) return by;
+        var near = bot.level().getEntitiesOfClass(Monster.class, bot.getBoundingBox().inflate(3), m -> {
+            String type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(m.getType()).getPath();
+            // không chủ động gây sự với quái trung lập
+            return m.isAlive() && m.getId() != ignoredId && !type.equals("enderman")
+                    && !type.equals("zombified_piglin") && bot.hasLineOfSight(m);
+        });
+        if (!near.isEmpty()) return near.get(0);
+        return valid ? by : null;
+    }
+
     private boolean fight() {
         if (attackWait > 0) attackWait--;
-        if (threat == null) {
-            LivingEntity by = bot.getLastHurtByMob();
-            if (by == null || !by.isAlive() || !(by instanceof Enemy) || by.getId() == ignoredId
-                    || by.level() != bot.level()
-                    || !(by instanceof RangedAttackMob || bot.distanceTo(by) > 4)) return false;
-            threat = by;
+        LivingEntity found = threat == null || !ranged(threat) ? findThreat() : null;
+        if (found != null && found != threat && (threat == null || ranged(found))) {
+            threat = found;
             fightTicks = 0;
             path.clear();
             if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
             digging = null;
             if (bot.fishing != null) bot.fishing.discard();
-            BotMod.tell(bot, "bị " + by.getName().getString() + " tấn công, tôi đánh trả");
+            if (ranged(found)) BotMod.tell(bot, "bị " + found.getName().getString() + " bắn, tôi đánh trả");
         }
+        if (threat == null) return false;
         boolean gone = !threat.isAlive() || threat.isRemoved() || threat.level() != bot.level();
         if (gone || ++fightTicks > 400 || bot.distanceTo(threat) > 32) {
             if (!gone) ignoredId = threat.getId(); // không với tới: bỏ qua con này
-            BotMod.tell(bot, gone ? "đã hạ quái, quay lại làm việc" : "không tới được con quái, quay lại làm việc");
             threat = null;
+            lowerShield();
             path.clear();
             target = null;
             return false;
         }
         holdWeapon();
+        equipShield();
         if (bot.distanceTo(threat) <= 3 && bot.hasLineOfSight(threat)) {
             path.clear();
             bot.setSprinting(false);
             aim(threat.getEyePosition());
             if (attackWait == 0 && aligned()) {
+                lowerShield(); // hạ khiên để đánh
                 bot.attack(threat);
                 swing();
-                attackWait = 12;
-            }
+                attackWait = 14;
+            } else raiseShield();
             return true;
         }
+        if (ranged(threat)) raiseShield();
         if (fightTicks % 20 == 1 || path.isEmpty()) {
             path.clear();
-            var found = Pathfinder.find(bot, threat.blockPosition(), 2.6);
-            if (found != null) path.addAll(found);
+            var steps = Pathfinder.find(bot, threat.blockPosition(), 2.6);
+            if (steps != null) path.addAll(steps);
         }
-        if (path.isEmpty()) aim(threat.getEyePosition());
-        else walk();
+        if (!path.isEmpty()) walk();
+        aim(threat.getEyePosition()); // luôn quay khiên về phía quái
         return true;
     }
 
@@ -236,6 +256,7 @@ public class Brain {
         if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
         wanted = null;
         threat = null;
+        bot.stopUsingItem();
         warnedNoTool = false;
         order = null;
         digAll = fishing = false;
@@ -263,7 +284,7 @@ public class Brain {
         turn();
         if (autoArmor && bot.tickCount % 20 == 5) wearArmor();
         survive();
-        if (bot.isUsingItem()) return; // đang ăn
+        if (eating()) return;
         if (fight()) return; // ưu tiên hơn công việc
         if (pause > 0) { pause--; return; }
         if (pickupWait > 0) {
@@ -347,8 +368,8 @@ public class Brain {
         }
         Vec3 from = bot.position(), to = Vec3.atBottomCenterOf(step.pos());
         double dx = to.x - from.x, dz = to.z - from.z, flat = Math.sqrt(dx * dx + dz * dz);
-        boolean sprint = path.size() > 8 && !bot.isShiftKeyDown();
-        double speed = bot.isShiftKeyDown() ? 0.1 : sprint ? 0.28 : 0.216;
+        boolean sprint = path.size() > 8 && !bot.isShiftKeyDown() && !blocking();
+        double speed = bot.isShiftKeyDown() ? 0.1 : blocking() ? 0.13 : sprint ? 0.28 : 0.216;
         bot.setSprinting(sprint);
         if (flat > 0.05) {
             wantYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -431,7 +452,7 @@ public class Brain {
         if (!s.has(DataComponents.FOOD)) return false;
         String n = itemPath(s);
         return !(n.equals("rotten_flesh") || n.equals("spider_eye") || n.equals("pufferfish")
-                || n.equals("poisonous_potato") || n.equals("chorus_fruit") || n.contains("golden"));
+                || n.equals("poisonous_potato") || n.equals("chorus_fruit") || n.contains("golden_apple"));
     }
 
     /** Ô giáp trống thì lấy món tốt nhất trong kho. */
@@ -595,34 +616,69 @@ public class Brain {
 
     /** Tự ăn khi đói và đánh quái đứng sát. */
     private void survive() {
-        if (bot.isUsingItem()) return;
-        if (autoArmor && bot.tickCount % 100 == 7) fetchArmor();
-        if (bot.tickCount % 40 == 0 && bot.getFoodData().getFoodLevel() < 14) {
+        if (eating()) return;
+        if (goldenWait > 0) goldenWait--;
+        if (autoArmor && bot.tickCount % 100 == 7) { fetchArmor(); equipShield(); }
+        if (bot.tickCount % 20 != 0) return;
+        boolean low = bot.getHealth() <= 8;
+        if (threat != null && !low) return; // đang đánh thì chỉ ăn khi máu thấp
+        if (low && goldenWait == 0 && eat(f -> itemPath(f).equals("golden_apple"))) {
+            goldenWait = 300;
+            return;
+        }
+        int food = bot.getFoodData().getFoodLevel();
+        boolean hurt = bot.getHealth() < bot.getMaxHealth();
+        if (food < 14 || hurt && food < 20) { // no bụng thì máu mới hồi nhanh
             if (Tools.count(bot, Brain::safeFood) == 0) Storage.fetch(bot, Brain::safeFood, 16);
-            var items = bot.getInventory().getNonEquipmentItems();
-            for (int i = 0; i < items.size(); i++) {
-                if (items.get(i).has(DataComponents.FOOD)) {
-                    Tools.hold(bot, i);
-                    bot.startUsingItem(InteractionHand.MAIN_HAND); // ăn có hoạt ảnh
-                    return;
-                }
+            eat(Brain::safeFood);
+        }
+    }
+
+    private boolean eating() {
+        return bot.isUsingItem() && bot.getUsedItemHand() == InteractionHand.MAIN_HAND;
+    }
+
+    private boolean eat(Predicate<ItemStack> match) {
+        var items = bot.getInventory().getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (!items.get(i).isEmpty() && match.test(items.get(i))) {
+                lowerShield();
+                Tools.hold(bot, i);
+                bot.startUsingItem(InteractionHand.MAIN_HAND); // ăn có hoạt ảnh
+                return true;
             }
         }
-        if (threat == null && bot.tickCount % 15 == 0) {
-            var mobs = bot.level().getEntitiesOfClass(Monster.class, bot.getBoundingBox().inflate(2.5),
-                    m -> m.isAlive() && bot.hasLineOfSight(m));
-            if (!mobs.isEmpty()) {
-                if (Tools.count(bot, s -> s.is(ItemTags.SWORDS)) == 0) {
-                    Storage.fetch(bot, s -> s.is(ItemTags.SWORDS) && Tools.healthy(s), 1);
-                }
-                var items = bot.getInventory().getNonEquipmentItems();
-                for (int i = 0; i < items.size(); i++) { // có kiếm thì cầm kiếm
-                    if (items.get(i).is(ItemTags.SWORDS)) { Tools.hold(bot, i); break; }
-                }
-                aim(mobs.get(0).getEyePosition());
-                bot.attack(mobs.get(0));
-                swing();
+        return false;
+    }
+
+    // ---------- Khiên ----------
+
+    private boolean blocking() {
+        return bot.isUsingItem() && bot.getUsedItemHand() == InteractionHand.OFF_HAND;
+    }
+
+    private void equipShield() {
+        if (!autoArmor || !bot.getItemBySlot(EquipmentSlot.OFFHAND).isEmpty()) return;
+        if (Tools.count(bot, f -> f.is(Items.SHIELD)) == 0) {
+            Storage.fetch(bot, f -> f.is(Items.SHIELD) && Tools.healthy(f), 1);
+        }
+        var items = bot.getInventory().getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).is(Items.SHIELD)) {
+                bot.setItemSlot(EquipmentSlot.OFFHAND, items.get(i));
+                items.set(i, ItemStack.EMPTY);
+                return;
             }
         }
+    }
+
+    private void raiseShield() {
+        if (!bot.isUsingItem() && bot.getItemBySlot(EquipmentSlot.OFFHAND).is(Items.SHIELD)) {
+            bot.startUsingItem(InteractionHand.OFF_HAND);
+        }
+    }
+
+    private void lowerShield() {
+        if (blocking()) bot.stopUsingItem();
     }
 }
