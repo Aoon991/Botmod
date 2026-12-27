@@ -7,7 +7,6 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 
 /** Đặt khối để bịt nước, dung nham và bắc cầu qua khoảng trống. */
 public final class Safety {
@@ -18,42 +17,65 @@ public final class Safety {
 
     public static int blocks(BotPlayer bot) { return Tools.count(bot, Safety::isBuilding); }
 
-    public static boolean place(BotPlayer bot, BlockPos pos) {
+    private static boolean put(BotPlayer bot, BlockPos pos) {
         ServerLevel level = bot.level();
-        Area area = bot.brain.area;
-        if (area == null || !area.contains(level, pos) || !level.getBlockState(pos).canBeReplaced()) return false;
+        if (!level.getBlockState(pos).canBeReplaced()) return false;
         for (ItemStack s : bot.getInventory().getNonEquipmentItems()) {
             if (s.isEmpty() || !isBuilding(s)) continue;
             level.setBlockAndUpdate(pos.immutable(), Block.byItem(s.getItem()).defaultBlockState());
             s.shrink(1);
             bot.brain.swing();
-            bot.brain.placed.add(pos.immutable());
             return true;
         }
         return false;
     }
 
-    /** Kiểm tra (không đặt gì): đào ô này có xử lý được chất lỏng xung quanh không. */
+    /** Đặt khối để bắc cầu, leo lên: chỉ trong khu vực. */
+    public static boolean place(BotPlayer bot, BlockPos pos) {
+        Area area = bot.brain.area;
+        if (area == null || !area.contains(bot.level(), pos) || !put(bot, pos)) return false;
+        bot.brain.placed.add(pos.immutable());
+        return true;
+    }
+
+    /** Ô nằm trong khu vực hoặc sát mép khu vực. */
+    private static boolean near(Area area, ServerLevel level, BlockPos p) {
+        if (area == null || area.level() != level) return false;
+        return p.getX() >= area.min().getX() - 1 && p.getX() <= area.max().getX() + 1
+                && p.getY() >= area.min().getY() - 1 && p.getY() <= area.max().getY() + 1
+                && p.getZ() >= area.min().getZ() - 1 && p.getZ() <= area.max().getZ() + 1;
+    }
+
+    /** Lấp nước hoặc dung nham. Khối lấp nằm trong khu khai thác sẽ được đào sau. */
+    public static boolean seal(BotPlayer bot, BlockPos pos) {
+        Area area = bot.brain.area;
+        if (!near(area, bot.level(), pos) || !put(bot, pos)) return false;
+        if (bot.brain.mining() && area.contains(bot.level(), pos)) {
+            bot.brain.sealed.add(pos.immutable());
+            bot.brain.placed.remove(pos);
+        } else bot.brain.placed.add(pos.immutable());
+        return true;
+    }
+
+    /** Kiểm tra (không đặt gì): mọi nước, dung nham quanh ô này có lấp được không. */
     public static boolean canSecure(BotPlayer bot, BlockPos pos) {
         ServerLevel level = bot.level();
         for (Direction d : Direction.values()) {
             BlockPos n = pos.relative(d);
             if (level.getFluidState(n).isEmpty()) continue;
-            boolean canSeal = bot.brain.area.contains(level, n) && level.getBlockState(n).canBeReplaced()
-                    && blocks(bot) > 0;
-            // nước ngoài khu vực thì chấp nhận, dung nham thì không
-            if (!canSeal && level.getBlockState(n).is(Blocks.LAVA)) return false;
+            if (!near(bot.brain.area, level, n) || !level.getBlockState(n).canBeReplaced() || blocks(bot) == 0) {
+                return false;
+            }
         }
         return true;
     }
 
-    /** Bịt chất lỏng quanh ô sắp đào. */
+    /** Lấp chất lỏng quanh ô sắp đào. */
     public static boolean secure(BotPlayer bot, BlockPos pos) {
         if (!canSecure(bot, pos)) return false;
         for (Direction d : Direction.values()) {
             BlockPos n = pos.relative(d);
-            if (!bot.level().getFluidState(n).isEmpty() && !place(bot, n)
-                    && bot.level().getBlockState(n).is(Blocks.LAVA)) return false;
+            if (!bot.level().getFluidState(n).isEmpty() && !seal(bot, n)) return false;
         }
         return true;
     }

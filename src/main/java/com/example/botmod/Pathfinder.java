@@ -30,7 +30,7 @@ public final class Pathfinder {
         boolean natural = s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
                 || s.is(BlockTags.DIRT) || s.is(Blocks.GRASS_BLOCK) || s.is(BlockTags.SAND)
                 || s.is(BlockTags.LEAVES) || s.is(Blocks.GRAVEL) || s.is(Blocks.SANDSTONE) || Brain.isOre(s);
-        return (natural || bot.brain.placed.contains(p) || bot.brain.mayClear(s)) && Safety.canSecure(bot, p);
+        return (natural || bot.brain.placed.contains(p) || bot.brain.sealed.contains(p) || bot.brain.mayClear(s)) && Safety.canSecure(bot, p);
     }
 
     public static boolean inReach(BlockPos feet, BlockPos target) { return inReach(feet, target, 4.5); }

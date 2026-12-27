@@ -34,7 +34,7 @@ public class BotScreen extends Screen {
     private Button armorButton, pickupButton, expButton;
     private final List<Button[]> rowButtons = new ArrayList<>();
     private static String itemKey = "", query = "", takeAmount = "64";
-    private static int stockPage = 0, workPage = 0;
+    private static int stockPage = 0, workPage = 0, sortMode = 0;
     private static List<ItemStack> stacks = List.of();
 
     public BotScreen() { super(Component.literal("Bảng điều khiển bot")); }
@@ -150,7 +150,7 @@ public class BotScreen extends Screen {
 
     private String viewKey() {
         if (tab == 3 && bot() != null) return "view bot " + selected;
-        if (tab == 4) return ("view kho " + stockPage + " " + query.trim()).trim();
+        if (tab == 4) return ("view kho " + stockPage + " " + sortMode + " " + query.trim()).trim();
         return "";
     }
 
@@ -160,7 +160,14 @@ public class BotScreen extends Screen {
         String view = viewKey();
         if (view.isEmpty() || !view.equals(itemKey)) return;
         if (tab == 4) { // biểu tượng ở đầu mỗi dòng
-            for (int i = 0; i < stacks.size(); i++) graphics.item(stacks.get(i), left, 73 + i * 20);
+            int mx = (int) graphics.mouseX(), my = (int) graphics.mouseY();
+            for (int i = 0; i < stacks.size(); i++) {
+                int x = left + (i % 2) * 156, y = 73 + (i / 2) * 18;
+                graphics.item(stacks.get(i), x, y);
+                if (mx >= x && mx < x + 92 && my >= y && my < y + 17) {
+                    graphics.setTooltipForNextFrame(font, stacks.get(i), mx, my); // rê chuột xem tên đầy đủ
+                }
+            }
             return;
         }
         int top = 66;
@@ -227,6 +234,20 @@ public class BotScreen extends Screen {
             act("khuvuc", String.join(" ", COORDS).trim());
         });
         field(0, 154, b -> "Khu vực hiện tại: " + b.area());
+        button("Mở rộng ra trọn chunk", 0, 170, 310, this::wholeChunks);
+        text(0, 194, "Để trống: lấy chunk bạn đứng. Xong bấm Lưu khu vực.");
+    }
+
+    /** Làm tròn x, z ra mép chunk; ô trống thì lấy theo chỗ người chơi đứng. */
+    private void wholeChunks() {
+        BlockPos p = minecraft.player.blockPosition();
+        int[] def = {p.getX(), minecraft.level.getMinY(), p.getZ(), p.getX(), p.getY() + 5, p.getZ()};
+        int[] v = new int[6];
+        for (int i = 0; i < 6; i++) v[i] = COORDS[i].trim().matches("-?\\d{1,8}") ? Integer.parseInt(COORDS[i].trim()) : def[i];
+        int x1 = Math.min(v[0], v[3]) >> 4 << 4, x2 = (Math.max(v[0], v[3]) >> 4 << 4) + 15;
+        int z1 = Math.min(v[2], v[5]) >> 4 << 4, z2 = (Math.max(v[2], v[5]) >> 4 << 4) + 15;
+        int[] result = {x1, v[1], z1, x2, v[4], z2};
+        for (int i = 0; i < 6; i++) coordBoxes[i].setValue(String.valueOf(result[i]));
     }
 
     private void workTab() {
@@ -292,25 +313,35 @@ public class BotScreen extends Screen {
         field(0, 52, b -> "Chỉ xem. Bấm chuột vào bot để lấy/thêm đồ.");
     }
 
+    private static String shortCount(long n) {
+        return n < 10_000 ? String.valueOf(n) : n < 1_000_000 ? n / 1000 + "k" : n / 1_000_000 + "M";
+    }
+
     private void chestTab() {
-        EditBox search = box(0, 50, 126, query, "Tìm", v -> { query = v; stockPage = 0; request(); });
+        EditBox search = box(0, 50, 98, query, "Tìm", v -> { query = v; stockPage = 0; request(); });
         search.setHint(Component.literal("Tìm vật phẩm"));
-        box(130, 50, 56, takeAmount, "Số lượng lấy", v -> takeAmount = v);
-        button("<", 192, 50, 18, () -> { stockPage = Math.max(0, stockPage - 1); request(); });
-        label(218, 55, () -> "Trang " + (data.stock().page() + 1) + "/" + data.stock().pages());
+        box(102, 50, 40, takeAmount, "Số lượng lấy", v -> takeAmount = v);
+        String[] sorts = {"Theo loại", "Nhiều nhất", "Theo tên"};
+        button(sorts[sortMode], 146, 50, 64, () -> {
+            sortMode = (sortMode + 1) % 3;
+            stockPage = 0;
+            rebuildWidgets();
+        });
+        button("<", 214, 50, 18, () -> { stockPage = Math.max(0, stockPage - 1); request(); });
+        label(238, 55, () -> (data.stock().page() + 1) + "/" + data.stock().pages());
         button(">", 292, 50, 18, () -> { stockPage = Math.min(data.stock().pages() - 1, stockPage + 1); request(); });
-        for (int i = 0; i < 6; i++) {
-            int k = i, y = 72 + i * 20;
-            label(20, y + 5, () -> k < stacks.size() && k < data.stock().rows().size()
-                    ? font.plainSubstrByWidth("x" + data.stock().rows().get(k).count() + "  "
-                    + stacks.get(k).getHoverName().getString(), 196) : "");
+        for (int i = 0; i < 14; i++) {
+            int k = i, x = (i % 2) * 156, y = 72 + (i / 2) * 18;
+            label(x + 18, y + 5, () -> k < stacks.size() && k < data.stock().rows().size()
+                    ? font.plainSubstrByWidth(shortCount(data.stock().rows().get(k).count()) + " "
+                    + stacks.get(k).getHoverName().getString(), 74) : "");
             rowButtons.add(new Button[]{
-                    button("Lấy", 220, y, 38, () -> takeRow(k, takeAmount.trim())),
-                    button("1 stack", 262, y, 48, () -> takeRow(k, "stack"))});
+                    button("Lấy", x + 94, y, 24, () -> takeRow(k, takeAmount.trim())),
+                    button("Stack", x + 119, y, 34, () -> takeRow(k, "stack"))});
         }
-        button("Hút túi đồ", 0, 196, 100, () -> stock("khohut tui"));
-        button("Hút đồ đang cầm", 104, 196, 102, () -> stock("khohut tay"));
-        pickupButton = button("Tự hút: BẬT", 210, 196, 100, () -> stock("khotudong"));
+        button("Hút túi đồ", 0, 202, 100, () -> stock("khohut tui"));
+        button("Hút đồ đang cầm", 104, 202, 102, () -> stock("khohut tay"));
+        pickupButton = button("Tự hút: BẬT", 210, 202, 100, () -> stock("khotudong"));
     }
 
     private void takeRow(int k, String amount) {

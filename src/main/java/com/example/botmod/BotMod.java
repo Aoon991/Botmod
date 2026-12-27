@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
@@ -30,6 +31,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
@@ -148,6 +150,14 @@ public class BotMod implements ModInitializer {
         return InteractionResult.SUCCESS;
     }
 
+    /** Công cụ, giáp, đồ ăn, khối, rồi tới vật liệu khác. */
+    private static int category(ItemStack s) {
+        if (s.has(DataComponents.EQUIPPABLE) && s.isDamageableItem()) return 1;
+        if (s.isDamageableItem()) return 0;
+        if (s.has(DataComponents.FOOD)) return 2;
+        return s.getItem() instanceof BlockItem ? 3 : 4;
+    }
+
     private static final Map<UUID, Net.Page> PAGES = new HashMap<>();
 
     /** kholay <id> <số|stack>, khohut tui|tay, khotudong */
@@ -187,7 +197,8 @@ public class BotMod implements ModInitializer {
         if (a.length == 3 && a[1].equals("bot") && BOTS.containsKey(a[2])) {
             for (ItemStack st : BOTS.get(a[2]).getInventory().getNonEquipmentItems()) stacks.add(st.copy());
         } else if (a.length >= 3 && a[1].equals("kho")) {
-            String query = String.join(" ", Arrays.asList(a).subList(3, a.length)).toLowerCase(Locale.ROOT);
+            int sort = a.length > 3 ? Integer.parseInt(a[3]) : 0;
+            String query = String.join(" ", Arrays.asList(a).subList(Math.min(4, a.length), a.length)).toLowerCase(Locale.ROOT);
             List<Storage.Entry> found = Storage.ALL.stream().filter(e -> query.isEmpty()
                     || e.item.getHoverName().getString().toLowerCase(Locale.ROOT).contains(query)
                     || BuiltInRegistries.ITEM.getKey(e.item.getItem()).getPath().contains(query.replace(' ', '_')))
@@ -195,10 +206,20 @@ public class BotMod implements ModInitializer {
             Map<String, List<Storage.Entry>> groups = new LinkedHashMap<>();
             found.forEach(e -> groups.computeIfAbsent(Storage.groupKey(e), k -> new ArrayList<>()).add(e));
             List<List<Storage.Entry>> lines = new ArrayList<>(groups.values());
-            int pages = Math.max(1, (lines.size() + 5) / 6);
+            Comparator<List<Storage.Entry>> byName = Comparator.comparing(
+                    g -> BuiltInRegistries.ITEM.getKey(g.get(0).item.getItem()).getPath());
+            Comparator<List<Storage.Entry>> order = switch (sort) {
+                case 1 -> Comparator.<List<Storage.Entry>>comparingLong(
+                        g -> g.stream().mapToLong(e -> e.count).sum()).reversed().thenComparing(byName);
+                case 2 -> byName;
+                default -> Comparator.<List<Storage.Entry>>comparingInt(g -> category(g.get(0).item))
+                        .thenComparing(byName);
+            };
+            lines.sort(order);
+            int pages = Math.max(1, (lines.size() + 13) / 14);
             int page = Math.max(0, Math.min(pages - 1, Integer.parseInt(a[2])));
             List<Net.Row> rows = new ArrayList<>();
-            for (List<Storage.Entry> group : lines.subList(page * 6, Math.min(lines.size(), page * 6 + 6))) {
+            for (List<Storage.Entry> group : lines.subList(page * 14, Math.min(lines.size(), page * 14 + 14))) {
                 Storage.Entry best = group.stream().min(Storage.BEST_FIRST).orElseThrow();
                 stacks.add(best.item.copy());
                 rows.add(new Net.Row(best.id, group.stream().mapToLong(e -> e.count).sum()));
@@ -316,6 +337,7 @@ public class BotMod implements ModInitializer {
         if (volume <= 0 || volume > 500_000) { reply(me, "Khu vực quá lớn (tối đa 500000 khối)"); return; }
         b.brain.stop();
         b.brain.placed.clear();
+        b.brain.sealed.clear();
         b.brain.area = new Area(me.level(), min, max);
         reply(me, "Khu vực: " + min.toShortString() + " -> " + max.toShortString());
     }
@@ -425,6 +447,7 @@ public class BotMod implements ModInitializer {
             }
             b.brain.placed.forEach(p -> m.placed.add(Memory.pack(p)));
             b.brain.scaffold.forEach(p -> m.scaffold.add(Memory.pack(p)));
+            b.brain.sealed.forEach(p -> m.sealed.add(Memory.pack(p)));
             saved.bots.add(m);
         });
         Memory.write(server, saved);
@@ -448,6 +471,7 @@ public class BotMod implements ModInitializer {
             if (m.order != null) resumeOrder(b, m);
             m.placed.forEach(p -> b.brain.placed.add(Memory.unpack(p)));
             m.scaffold.forEach(p -> b.brain.scaffold.add(Memory.unpack(p)));
+            m.sealed.forEach(p -> b.brain.sealed.add(Memory.unpack(p)));
         }
     }
 
