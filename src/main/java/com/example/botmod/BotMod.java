@@ -216,10 +216,10 @@ public class BotMod implements ModInitializer {
                         .thenComparing(byName);
             };
             lines.sort(order);
-            int pages = Math.max(1, (lines.size() + 13) / 14);
+            int pages = Math.max(1, (lines.size() + 24) / 25);
             int page = Math.max(0, Math.min(pages - 1, Integer.parseInt(a[2])));
             List<Net.Row> rows = new ArrayList<>();
-            for (List<Storage.Entry> group : lines.subList(page * 14, Math.min(lines.size(), page * 14 + 14))) {
+            for (List<Storage.Entry> group : lines.subList(page * 25, Math.min(lines.size(), page * 25 + 25))) {
                 Storage.Entry best = group.stream().min(Storage.BEST_FIRST).orElseThrow();
                 stacks.add(best.item.copy());
                 rows.add(new Net.Row(best.id, group.stream().mapToLong(e -> e.count).sum()));

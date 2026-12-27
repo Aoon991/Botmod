@@ -20,6 +20,7 @@ import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -44,8 +45,123 @@ public class Brain {
 
     public boolean mining() { return wanted != null && !patient; }
 
+    private final Set<BlockPos> overhead = new HashSet<>(); // khối trên đầu cần dọn
+    private final Set<String> askedRepair = new HashSet<>();
+    private boolean retried, warnedBlocks, warnedTorch;
+
+    void warnNoBlocks() {
+        if (warnedBlocks) return;
+        warnedBlocks = true;
+        BotMod.tell(bot, "kho không còn đá cuội hay đất để lấp nước, lava");
+    }
+
+    /** Khối còn sót ngay trên đầu (tầm với): đào trước, từ cao xuống. */
+    private BlockPos overheadBlock(ServerLevel level) {
+        BlockPos feet = bot.blockPosition();
+        for (int dy = 4; dy >= 2; dy--) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos p = feet.offset(dx, dy, dz);
+                    if (unreachable.contains(p) || scaffold.contains(p) || !Pathfinder.inReach(feet, p)
+                            || level.getBlockState(p).getCollisionShape(level, p).isEmpty()
+                            || !Pathfinder.diggable(bot, p)) continue;
+                    overhead.add(p);
+                    return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Lấp các ô nước, lava lộ ra gần bot trong khu vực. */
+    private void fillFluid() {
+        if (area == null) return;
+        ServerLevel level = bot.level();
+        BlockPos o = bot.blockPosition();
+        for (BlockPos p : BlockPos.betweenClosed(o.offset(-4, -3, -4), o.offset(4, 3, 4))) {
+            if (!area.contains(level, p) || level.getFluidState(p).isEmpty() || !Pathfinder.inReach(o, p)
+                    || !level.getBlockState(p).canBeReplaced() || p.equals(o) || p.equals(o.above())) continue;
+            boolean exposed = false;
+            for (Direction dir : Direction.values()) {
+                if (level.getBlockState(p.relative(dir)).isAir()) exposed = true;
+            }
+            if (!exposed) continue;
+            if (Safety.blocks(bot) == 0) { warnNoBlocks(); return; }
+            aim(Vec3.atCenterOf(p));
+            Safety.seal(bot, p.immutable());
+            return;
+        }
+    }
+
+    /** Đặt đuốc vào chỗ tối quái có thể sinh ra (đuốc cách nhau khoảng 10 ô). */
+    private void placeTorch() {
+        if (area == null) return;
+        ServerLevel level = bot.level();
+        BlockPos o = bot.blockPosition();
+        for (BlockPos p : BlockPos.betweenClosed(o.offset(-4, -3, -4), o.offset(4, 3, 4))) {
+            if (!(area.contains(level, p) || area.contains(level, p.below())) || !Pathfinder.inReach(o, p)
+                    || !level.getBlockState(p).isAir() || level.getBrightness(LightLayer.BLOCK, p) > 3
+                    || !Blocks.TORCH.defaultBlockState().canSurvive(level, p)) continue;
+            Predicate<ItemStack> torch = s -> s.is(Items.TORCH);
+            if (Tools.count(bot, torch) == 0 && !Storage.fetch(bot, torch, 32)) Tools.craftTorches(bot);
+            for (ItemStack s : bot.getInventory().getNonEquipmentItems()) {
+                if (!torch.test(s)) continue;
+                aim(Vec3.atCenterOf(p));
+                level.setBlockAndUpdate(p.immutable(), Blocks.TORCH.defaultBlockState());
+                s.shrink(1);
+                swing();
+                return;
+            }
+            if (!warnedTorch) {
+                warnedTorch = true;
+                BotMod.tell(bot, "thiếu than và gỗ để làm đuốc");
+            }
+            return;
+        }
+    }
+
+    private static boolean isTool(ItemStack s) {
+        return s.is(ItemTags.PICKAXES) || s.is(ItemTags.AXES) || s.is(ItemTags.SHOVELS) || s.is(ItemTags.HOES)
+                || s.is(ItemTags.SWORDS) || s.is(Items.FISHING_ROD);
+    }
+
+    /** Công cụ sắp hỏng: loại thường thì ghép hai cái, loại phù phép thì nhờ người chơi sửa. */
+    private void maintainTools() {
+        var items = bot.getInventory().getNonEquipmentItems();
+        Set<String> broken = new HashSet<>();
+        for (int i = 0; i < items.size(); i++) {
+            ItemStack worn = items.get(i);
+            if (worn.isEmpty() || !isTool(worn) || Tools.healthy(worn)) continue;
+            String name = worn.getHoverName().getString();
+            if (worn.isEnchanted()) {
+                broken.add(name);
+                if (!askedRepair.contains(name)) {
+                    BotMod.tell(bot, "nhờ bạn sửa giúp " + name + " (còn "
+                            + (worn.getMaxDamage() - worn.getDamageValue()) + " độ bền), tôi giữ trong túi");
+                }
+                continue;
+            }
+            Predicate<ItemStack> partner = s -> s != worn && s.is(worn.getItem()) && !s.isEnchanted()
+                    && s.getDamageValue() > 0;
+            if (Tools.count(bot, partner) == 0) Storage.fetch(bot, partner, 1);
+            for (ItemStack other : items) {
+                if (other.isEmpty() || !partner.test(other)) continue;
+                int max = worn.getMaxDamage();
+                int left = Math.min(max, (max - worn.getDamageValue()) + (max - other.getDamageValue()) + max / 20);
+                ItemStack merged = new ItemStack(worn.getItem());
+                merged.setDamageValue(max - left);
+                other.shrink(1);
+                items.set(i, merged);
+                break;
+            }
+        }
+        askedRepair.clear(); // chỉ nhắc lại khi đã sửa rồi lại hỏng
+        askedRepair.addAll(broken);
+    }
+
     private boolean isTarget(ServerLevel level, BlockPos p) {
         BlockState st = level.getBlockState(p);
+        if (overhead.contains(p)) return !st.isAir() && st.getFluidState().isEmpty();
         if (sealed.contains(p)) return !patient && !st.isAir() && st.getFluidState().isEmpty();
         return wanted.test(st) && !placed.contains(p);
     }
@@ -307,7 +423,7 @@ public class Brain {
     /** Đào mọi khối trong khu vực, từ trên xuống. */
     public void startAll() {
         start("đào hết khu vực", st -> !st.isAir() && st.getFluidState().isEmpty()
-                && st.getBlock().defaultDestroyTime() >= 0 && !st.hasBlockEntity(), Integer.MAX_VALUE);
+                && !st.is(Blocks.TORCH) && !st.is(Blocks.WALL_TORCH) && st.getBlock().defaultDestroyTime() >= 0 && !st.hasBlockEntity(), Integer.MAX_VALUE);
         digAll = true;
     }
 
@@ -337,6 +453,8 @@ public class Brain {
         if (digging != null) bot.level().destroyBlockProgress(bot.getId(), digging, -1);
         wanted = null;
         farming = patient = replant = false;
+        overhead.clear();
+        retried = warnedBlocks = warnedTorch = false;
         farmTarget = null;
         idleWait = 0;
         warnedSeeds = warnedWater = false;
@@ -374,6 +492,9 @@ public class Brain {
         if (fight()) return; // ưu tiên hơn công việc
         if (pause > 0) { pause--; return; }
         if (path.isEmpty() && removeScaffold()) return;
+        if (bot.tickCount % 100 == 13) maintainTools();
+        if (bot.tickCount % 10 == 4 && mining()) fillFluid();
+        if (bot.tickCount % 40 == 3 && (wanted != null || farming)) placeTorch();
         if (fishing) { tickFish(); return; }
         if (farming) { tickFarm(); return; }
         if (bot.tickCount % 20 == 0) plantSaplings();
@@ -390,7 +511,13 @@ public class Brain {
         if (area == null || area.level() != level) { finish("tôi không ở cùng thế giới với khu vực"); return; }
         if (target == null || !isTarget(level, target)) {
             path.clear();
-            target = search(level);
+            target = mining() ? overheadBlock(level) : null;
+            if (target == null) target = search(level);
+            if (target == null && !patient && !retried && !unreachable.isEmpty()) {
+                retried = true;       // rà lại một lượt những khối đã bỏ qua
+                unreachable.clear();
+                return;
+            }
             if (target == null && patient) {
                 unreachable.clear();
                 idleWait = 400;
@@ -402,7 +529,7 @@ public class Brain {
         }
         if (Pathfinder.inReach(bot.blockPosition(), target) && path.isEmpty()) {
             if (!Safety.secure(bot, target)) { unreachable.add(target); target = null; return; }
-            if (mine(target)) { remaining--; target = null; }
+            if (mine(target)) { if (!overhead.remove(target)) remaining--; target = null; }
             return;
         }
         if (path.isEmpty() && !plan(level, target)) {

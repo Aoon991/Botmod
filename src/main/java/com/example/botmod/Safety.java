@@ -12,10 +12,19 @@ import net.minecraft.world.level.block.Block;
 public final class Safety {
     public static boolean isBuilding(ItemStack s) {
         return s.is(ItemTags.STONE_TOOL_MATERIALS) || s.is(Items.DIRT)
-                || s.is(Items.NETHERRACK) || s.is(Items.STONE);
+                || s.is(Items.NETHERRACK) || s.is(Items.STONE) || s.is(Items.ANDESITE) || s.is(Items.GRANITE)
+                || s.is(Items.DIORITE) || s.is(Items.TUFF) || s.is(Items.DEEPSLATE) || s.is(Items.SANDSTONE)
+                || s.is(Items.BASALT) || s.is(Items.END_STONE) || s.is(Items.COARSE_DIRT);
     }
 
-    public static int blocks(BotPlayer bot) { return Tools.count(bot, Safety::isBuilding); }
+    /** Số khối trong túi; sắp hết thì lấy ngay từ kho chung. */
+    public static int blocks(BotPlayer bot) {
+        int have = Tools.count(bot, Safety::isBuilding);
+        if (have < 4 && Storage.fetch(bot, Safety::isBuilding, 64 - have)) {
+            have = Tools.count(bot, Safety::isBuilding);
+        }
+        return have;
+    }
 
     private static boolean put(BotPlayer bot, BlockPos pos) {
         ServerLevel level = bot.level();
@@ -63,7 +72,9 @@ public final class Safety {
         for (Direction d : Direction.values()) {
             BlockPos n = pos.relative(d);
             if (level.getFluidState(n).isEmpty()) continue;
-            if (!near(bot.brain.area, level, n) || !level.getBlockState(n).canBeReplaced() || blocks(bot) == 0) {
+            if (!near(bot.brain.area, level, n) || !level.getBlockState(n).canBeReplaced()) return false;
+            if (blocks(bot) == 0) {
+                bot.brain.warnNoBlocks();
                 return false;
             }
         }

@@ -32,7 +32,8 @@ public class BotScreen extends Screen {
     private final EditBox[] coordBoxes = new EditBox[6];
     private int left, ticks;
     private Button armorButton, pickupButton, expButton;
-    private final List<Button[]> rowButtons = new ArrayList<>();
+    private final List<Button> cells = new ArrayList<>();
+    private static long picked = -1; // vật phẩm đang chọn trong kho
     private static String itemKey = "", query = "", takeAmount = "64";
     private static int stockPage = 0, workPage = 0, sortMode = 0;
     private static List<ItemStack> stacks = List.of();
@@ -100,6 +101,16 @@ public class BotScreen extends Screen {
         if (armorButton != null) {
             armorButton.setMessage(Component.literal(bot() != null && bot().autoArmor() ? "Tháo giáp" : "Tự mặc giáp"));
         }
+        if (pickupButton != null) {
+            pickupButton.setMessage(Component.literal(data.stock().autoPickup() ? "Tự hút: BẬT" : "Tự hút: TẮT"));
+        }
+        for (int i = 0; i < cells.size(); i++) {
+            boolean used = i < data.stock().rows().size();
+            var row = used ? data.stock().rows().get(i) : null;
+            // khoảng trắng đẩy số sang phải, chừa chỗ cho biểu tượng
+            cells.get(i).setMessage(Component.literal(used ? "      " + shortCount(row.count()) : ""));
+            cells.get(i).active = used && row.id() != picked;
+        }
         for (Label l : labels) {
             String s = l.text().get();
             l.widget().setMessage(Component.literal(s));
@@ -113,7 +124,7 @@ public class BotScreen extends Screen {
         labels.clear();
         expButton = null;
         pickupButton = null;
-        rowButtons.clear();
+        cells.clear();
         armorButton = null;
         left = width / 2 - 155;
         for (int i = 0; i < TABS.length; i++) {
@@ -159,13 +170,14 @@ public class BotScreen extends Screen {
         super.extractRenderState(graphics);
         String view = viewKey();
         if (view.isEmpty() || !view.equals(itemKey)) return;
-        if (tab == 4) { // biểu tượng ở đầu mỗi dòng
+        if (tab == 4) {
             int mx = (int) graphics.mouseX(), my = (int) graphics.mouseY();
-            for (int i = 0; i < stacks.size(); i++) {
-                int x = left + (i % 2) * 156, y = 73 + (i / 2) * 18;
-                graphics.item(stacks.get(i), x, y);
-                if (mx >= x && mx < x + 92 && my >= y && my < y + 17) {
-                    graphics.setTooltipForNextFrame(font, stacks.get(i), mx, my); // rê chuột xem tên đầy đủ
+            for (int i = 0; i < stacks.size() && i < data.stock().rows().size(); i++) {
+                int x = left + (i % 5) * 62, y = 74 + (i / 5) * 20;
+                graphics.item(stacks.get(i), x + 3, y + 1);
+                if (data.stock().rows().get(i).id() == picked) graphics.item(stacks.get(i), left + 3, 179);
+                if (mx >= x && mx < x + 60 && my >= y && my < y + 18) {
+                    graphics.setTooltipForNextFrame(font, stacks.get(i), mx, my); // tên chỉ hiện khi trỏ vào
                 }
             }
             return;
@@ -330,24 +342,24 @@ public class BotScreen extends Screen {
         button("<", 214, 50, 18, () -> { stockPage = Math.max(0, stockPage - 1); request(); });
         label(238, 55, () -> (data.stock().page() + 1) + "/" + data.stock().pages());
         button(">", 292, 50, 18, () -> { stockPage = Math.min(data.stock().pages() - 1, stockPage + 1); request(); });
-        for (int i = 0; i < 14; i++) {
-            int k = i, x = (i % 2) * 156, y = 72 + (i / 2) * 18;
-            label(x + 18, y + 5, () -> k < stacks.size() && k < data.stock().rows().size()
-                    ? font.plainSubstrByWidth(shortCount(data.stock().rows().get(k).count()) + " "
-                    + stacks.get(k).getHoverName().getString(), 74) : "");
-            rowButtons.add(new Button[]{
-                    button("Lấy", x + 94, y, 24, () -> takeRow(k, takeAmount.trim())),
-                    button("Stack", x + 119, y, 34, () -> takeRow(k, "stack"))});
+        for (int i = 0; i < 25; i++) {
+            int k = i, x = (i % 5) * 62, y = 74 + (i / 5) * 20;
+            cells.add(button("", x, y, 60, () -> {
+                if (k < data.stock().rows().size()) {
+                    picked = data.stock().rows().get(k).id();
+                    refresh();
+                }
+            }));
         }
+        button("Lấy theo số", 26, 178, 140, () -> takePicked(takeAmount.trim()));
+        button("Lấy 1 stack", 170, 178, 140, () -> takePicked("stack"));
         button("Hút túi đồ", 0, 202, 100, () -> stock("khohut tui"));
         button("Hút đồ đang cầm", 104, 202, 102, () -> stock("khohut tay"));
         pickupButton = button("Tự hút: BẬT", 210, 202, 100, () -> stock("khotudong"));
     }
 
-    private void takeRow(int k, String amount) {
-        if (k < data.stock().rows().size() && !amount.isEmpty()) {
-            stock("kholay " + data.stock().rows().get(k).id() + " " + amount);
-        }
+    private void takePicked(String amount) {
+        if (picked >= 0 && !amount.isEmpty()) stock("kholay " + picked + " " + amount);
     }
 
     private void stock(String line) {

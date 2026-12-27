@@ -143,6 +143,23 @@ public final class Tools {
         return true;
     }
 
+    /** Chế đuốc: 1 than + 1 gậy = 4 đuốc. */
+    static void craftTorches(BotPlayer bot) {
+        need(bot, s -> s.is(ItemTags.COALS), 4);
+        int coal = Math.min(4, count(bot, s -> s.is(ItemTags.COALS)));
+        if (coal == 0) return;
+        need(bot, s -> s.is(Items.STICK), coal);
+        if (count(bot, s -> s.is(Items.STICK)) < coal && ensurePlanks(bot, 2)) {
+            take(bot, s -> s.is(ItemTags.PLANKS), 2);
+            give(bot, new ItemStack(Items.STICK, 4));
+        }
+        int n = Math.min(coal, count(bot, s -> s.is(Items.STICK)));
+        if (n == 0) return;
+        take(bot, s -> s.is(ItemTags.COALS), n);
+        take(bot, s -> s.is(Items.STICK), n);
+        give(bot, new ItemStack(Items.TORCH, n * 4));
+    }
+
     /** Cầm cuốc: lấy trong túi, trong kho, hoặc tự chế (2 vật liệu + 2 gậy). */
     static boolean equipHoe(BotPlayer bot) {
         Predicate<ItemStack> good = s -> s.is(ItemTags.HOES) && healthy(s);
