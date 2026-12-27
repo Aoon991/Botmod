@@ -38,7 +38,10 @@ public class Brain {
     private boolean digAll, fishing, farming, patient;
     private int idleWait;
     private BlockPos farmTarget;
-    private boolean warnedSeeds, warnedWater;
+    private boolean warnedSeeds;
+    private String lastReport;
+    private int lightReport;
+    private final Set<BlockPos> reserved = new HashSet<>(); // ô đất chừa lại để đặt đuốc
     private final Map<BlockPos, Block> lastCrop = new HashMap<>();
     public final Set<BlockPos> sealed = new HashSet<>();   // khối lấp nước/lava, sẽ đào lại
     private final Map<BlockPos, Integer> drops = new HashMap<>(); // chỗ vừa đào, chờ gom đồ
@@ -48,6 +51,11 @@ public class Brain {
     private final Set<BlockPos> overhead = new HashSet<>(); // khối trên đầu cần dọn
     private final Set<String> askedRepair = new HashSet<>();
     private boolean retried, warnedBlocks, warnedTorch;
+    private final List<BlockPos> candidates = new ArrayList<>();
+    private int scannedAt;
+    int lastRestock = -1;
+    final Set<BlockPos> cannotDig = new HashSet<>(); // đường đi không được đào qua ô này
+    final Map<Object, Integer> noToolUntil = new HashMap<>(); // tạm ngưng tìm công cụ không có
 
     void warnNoBlocks() {
         if (warnedBlocks) return;
@@ -192,7 +200,7 @@ public class Brain {
 
     /** Đang ở trong lava hoặc sắp hết hơi: nhảy tới chỗ khô gần nhất. */
     private boolean escape() {
-        if (!bot.isInLava() && bot.getAirSupply() > 120) return false;
+        if (!bot.isInLava() && !(bot.isUnderWater() && bot.getAirSupply() <= 120)) return false;
         ServerLevel level = bot.level();
         BlockPos o = bot.blockPosition(), best = null;
         double bestScore = Double.MAX_VALUE;
@@ -344,7 +352,7 @@ public class Brain {
             return true;
         }
         if (ranged(threat)) raiseShield();
-        if (fightTicks % 20 == 1 || path.isEmpty()) {
+        if (fightTicks % 20 == 1) {
             path.clear();
             var steps = Pathfinder.find(bot, threat.blockPosition(), 2.6);
             if (steps != null) path.addAll(steps);
@@ -454,10 +462,16 @@ public class Brain {
         wanted = null;
         farming = patient = replant = false;
         overhead.clear();
+        candidates.clear();
+        noToolUntil.clear();
+        cannotDig.clear();
         retried = warnedBlocks = warnedTorch = false;
         farmTarget = null;
         idleWait = 0;
-        warnedSeeds = warnedWater = false;
+        warnedSeeds = false;
+        lastReport = null;
+        lightReport = 0;
+        reserved.clear();
         threat = null;
         bot.stopUsingItem();
         warnedNoTool = false;
@@ -494,7 +508,7 @@ public class Brain {
         if (path.isEmpty() && removeScaffold()) return;
         if (bot.tickCount % 100 == 13) maintainTools();
         if (bot.tickCount % 10 == 4 && mining()) fillFluid();
-        if (bot.tickCount % 40 == 3 && (wanted != null || farming)) placeTorch();
+        if (bot.tickCount % 40 == 3 && wanted != null) placeTorch();
         if (fishing) { tickFish(); return; }
         if (farming) { tickFarm(); return; }
         if (bot.tickCount % 20 == 0) plantSaplings();
@@ -516,6 +530,7 @@ public class Brain {
             if (target == null && !patient && !retried && !unreachable.isEmpty()) {
                 retried = true;       // rà lại một lượt những khối đã bỏ qua
                 unreachable.clear();
+                candidates.clear();
                 return;
             }
             if (target == null && patient) {
@@ -535,25 +550,46 @@ public class Brain {
         if (path.isEmpty() && !plan(level, target)) {
             unreachable.add(target);
             target = null;
+            pause = 5;
             return;
         }
         walk();
     }
 
     private BlockPos search(ServerLevel level) {
-        BlockPos o = bot.blockPosition(), best = null;
-        double bestDist = Double.MAX_VALUE;
+        if (bot.tickCount - scannedAt > 600) candidates.clear(); // thỉnh thoảng quét lại (cây mọc, cát rơi)
+        BlockPos best = nearest(level);
+        if (best != null) return best;
+        scannedAt = bot.tickCount;
         for (BlockPos p : BlockPos.betweenClosed(area.min(), area.max())) {
-            if (digAll && best != null && p.getY() < best.getY()) continue;
-            double d = p.distSqr(o);
-            boolean higher = digAll && best != null && p.getY() > best.getY();
-            if ((!higher && d >= bestDist) || !level.hasChunkAt(p)) continue;
-            if (isTarget(level, p) && !unreachable.contains(p)) {
-                best = p.immutable();
-                bestDist = d;
-            }
+            if (level.hasChunkAt(p) && isTarget(level, p) && !unreachable.contains(p)) candidates.add(p.immutable());
         }
-        return best;
+        return nearest(level);
+    }
+
+    /** Mục tiêu gần nhất (đào hết: cao nhất trước). Bỏ dần các mục không còn hợp lệ. */
+    private BlockPos nearest(ServerLevel level) {
+        BlockPos o = bot.blockPosition();
+        while (!candidates.isEmpty()) {
+            int best = 0;
+            double bestDist = Double.MAX_VALUE;
+            int bestY = Integer.MIN_VALUE;
+            for (int i = 0; i < candidates.size(); i++) {
+                BlockPos p = candidates.get(i);
+                int y = digAll ? p.getY() : 0;
+                double dist = p.distSqr(o);
+                if (y > bestY || y == bestY && dist < bestDist) {
+                    best = i;
+                    bestY = y;
+                    bestDist = dist;
+                }
+            }
+            BlockPos p = candidates.get(best);
+            if (level.hasChunkAt(p) && isTarget(level, p) && !unreachable.contains(p)) return p;
+            candidates.set(best, candidates.get(candidates.size() - 1));
+            candidates.remove(candidates.size() - 1);
+        }
+        return null;
     }
 
     private boolean plan(ServerLevel level, BlockPos goal) {
@@ -643,6 +679,7 @@ public class Brain {
                 && !safeBelow(level, pos)) {
             Safety.seal(bot, pos.below()); // lót nền trước khi đào dưới chân
             if (!safeBelow(level, pos)) {
+                cannotDig.add(pos.immutable());
                 unreachable.add(pos);
                 target = null;
                 path.clear();
@@ -650,12 +687,13 @@ public class Brain {
             }
         }
         if (!Tools.equip(bot, state)) {
-            if (digAll) {
+            if (digAll || !pos.equals(target) || overhead.contains(pos)) {
                 if (!warnedNoTool) {
                     warnedNoTool = true;
                     BotMod.tell(bot, "thiếu công cụ cho " + state.getBlock().getName().getString()
                             + ", tôi bỏ qua. Hãy bỏ cuốc, xẻng, rìu vào kho chung");
                 }
+                cannotDig.add(pos.immutable());
                 unreachable.add(pos); target = null; path.clear(); return false;
             }
             finish("thiếu công cụ và nguyên liệu để đào " + state.getBlock().getName().getString()
@@ -904,7 +942,10 @@ public class Brain {
             BlockPos p = it.next();
             if (!level.hasChunkAt(p)) continue;
             BlockState state = level.getBlockState(p);
-            if (state.isAir()) { it.remove(); continue; }
+            if (state.isAir() || !state.getFluidState().isEmpty() || unreachable.contains(p)) {
+                it.remove();
+                continue;
+            }
             if (p.getY() < bot.blockPosition().getY() || !Pathfinder.inReach(bot.blockPosition(), p)) continue;
             if (!Tools.equip(bot, state)) { it.remove(); continue; }
             if (mine(p)) { it.remove(); placed.remove(p); }
@@ -923,72 +964,38 @@ public class Brain {
         return !s.isEmpty() && Block.byItem(s.getItem()) instanceof CropBlock;
     }
 
+    // Đất được tưới khi có nước cách tối đa 4 ô ngang, cùng tầng hoặc cao hơn 1 tầng
     private boolean hasWater(ServerLevel level, BlockPos p) {
         for (BlockPos q : BlockPos.betweenClosed(p.offset(-4, 0, -4), p.offset(4, 1, 4))) {
+            if (level.getFluidState(q).isEmpty()) continue;
             if (level.getBlockState(q).is(Blocks.WATER)) return true;
         }
         return false;
     }
 
-    /** Chỗ đặt nước: ô đất có 4 mặt bên và đáy kín để nước không chảy lan. */
-    private boolean holdsWater(ServerLevel level, BlockPos p) {
-        if (!area.contains(level, p) || !soil(level.getBlockState(p)) || !level.getBlockState(p.above()).isAir()) {
-            return false;
-        }
-        for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST,
-                Direction.DOWN}) {
-            BlockPos n = p.relative(d);
-            if (level.getBlockState(n).getCollisionShape(level, n).isEmpty()) return false;
-        }
-        return true;
+    private static boolean open(ServerLevel level, BlockPos p) { // trống hoặc chỉ có cỏ dại
+        BlockState st = level.getBlockState(p);
+        return st.isAir() || st.canBeReplaced() && st.getFluidState().isEmpty();
     }
 
-    /** Việc gần nhất: 0 thu hoạch, 1 gieo hạt, 2 cuốc đất, 3 đặt nước. */
-    private int farmTask(ServerLevel level, BlockPos p, boolean seeds, boolean bucket) {
+    /** 0 thu hoạch, 1 gieo hạt, 2 cuốc đất, -1 không có việc. p là ô đất. */
+    private int farmTask(ServerLevel level, BlockPos p, boolean seeds) {
         BlockState state = level.getBlockState(p);
-        if (state.getBlock() instanceof CropBlock crop) return crop.isMaxAge(state) ? 0 : -1;
-        if (!soil(state) || !level.getBlockState(p.above()).isAir()) return -1;
-        boolean wet = hasWater(level, p);
-        if (state.is(Blocks.FARMLAND)) return seeds ? 1 : (!wet && bucket && holdsWater(level, p) ? 3 : -1);
-        if (wet) return seeds ? 2 : -1;
-        return bucket && holdsWater(level, p) ? 3 : -1;
+        if (!soil(state)) return -1;
+        BlockState above = level.getBlockState(p.above());
+        if (above.getBlock() instanceof CropBlock crop) return crop.isMaxAge(above) ? 0 : -1;
+        if (state.is(Blocks.FARMLAND)) return seeds && above.isAir() ? 1 : -1;
+        return !reserved.contains(p) && open(level, p.above()) && hasWater(level, p) ? 2 : -1;
     }
 
     private void tickFarm() {
         ServerLevel level = bot.level();
         if (area == null || area.level() != level) { finish("Nông Dân cần khu vực trong thế giới này"); return; }
         if (idleWait > 0) { idleWait--; return; }
-        boolean seeds = Tools.count(bot, Brain::isSeed) > 0
-                || Storage.ALL.stream().anyMatch(e -> isSeed(e.item));
-        boolean bucket = Tools.count(bot, s -> s.is(Items.WATER_BUCKET)) > 0
-                || Storage.ALL.stream().anyMatch(e -> e.item.is(Items.WATER_BUCKET));
-        if (farmTarget == null || farmTask(level, farmTarget, seeds, bucket) < 0) {
-            path.clear();
-            farmTarget = null;
-            int bestTask = 9;
-            double bestDist = Double.MAX_VALUE;
-            for (BlockPos p : BlockPos.betweenClosed(area.min(), area.max())) {
-                if (!level.hasChunkAt(p) || unreachable.contains(p)) continue;
-                int task = farmTask(level, p, seeds, bucket);
-                if (task < 0 || task > bestTask) continue;
-                double dist = p.distSqr(bot.blockPosition());
-                if (task < bestTask || dist < bestDist) {
-                    farmTarget = p.immutable();
-                    bestTask = task;
-                    bestDist = dist;
-                }
-            }
-            if (!seeds && !warnedSeeds) {
-                warnedSeeds = true;
-                BotMod.tell(bot, "thiếu hạt giống, hãy bỏ hạt lúa, cà rốt, khoai tây hoặc củ dền vào kho");
-            }
-            if (!bucket && !warnedWater) {
-                warnedWater = true;
-                BotMod.tell(bot, "không có xô nước, tôi chỉ làm ruộng ở chỗ đã có nước hoặc đất đã cuốc");
-            }
-            if (farmTarget == null) { idleWait = 200; unreachable.clear(); }
-            return;
-        }
+        boolean seeds = Tools.count(bot, Brain::isSeed) > 0 || Storage.ALL.stream().anyMatch(e -> isSeed(e.item));
+        if (farmTarget == null) { survey(level, seeds); return; }
+        int task = farmTask(level, farmTarget, seeds);
+        if (task < 0) { farmTarget = null; path.clear(); return; }
         if (!Pathfinder.inReach(bot.blockPosition(), farmTarget) || !path.isEmpty()) {
             if (path.isEmpty() && !plan(level, farmTarget)) {
                 unreachable.add(farmTarget);
@@ -1000,21 +1007,112 @@ public class Brain {
         }
         aim(Vec3.atCenterOf(farmTarget));
         if (!aligned()) return;
-        doFarm(level, farmTarget, farmTask(level, farmTarget, seeds, bucket));
+        doFarm(level, farmTarget, task);
         farmTarget = null;
-        pause = 6;
+        pause = 4;
+    }
+
+    /** Xem lại cả khu ruộng: nước, ánh sáng, việc cần làm, và bao lâu nữa kiểm tra tiếp. */
+    private void survey(ServerLevel level, boolean seeds) {
+        List<BlockPos> soils = new ArrayList<>(), field = new ArrayList<>();
+        boolean water = false;
+        for (BlockPos p : BlockPos.betweenClosed(area.min().below(), area.max())) {
+            if (!level.hasChunkAt(p)) continue;
+            BlockState state = level.getBlockState(p);
+            if (state.is(Blocks.WATER)) water = true;
+            if (soil(state)) soils.add(p.immutable());
+        }
+        for (BlockPos p : soils) if (hasWater(level, p)) field.add(p);
+        if (!water && field.isEmpty()) {
+            BlockPos c = new BlockPos((area.min().getX() + area.max().getX()) / 2, area.min().getY(),
+                    (area.min().getZ() + area.max().getZ()) / 2);
+            job = "Nông Dân: chờ bạn đặt nước";
+            report("ruộng chưa có ô nước, nhờ bạn đặt giúp. Gợi ý giữa khu vực: " + c.toShortString()
+                    + " (ngang mặt đất)");
+            idleWait = 200;
+            return;
+        }
+        if (lightReport == 0 || bot.tickCount - lightReport >= 200) {
+            lightReport = bot.tickCount;
+            checkLight(level, soils, field);
+        }
+        int bestTask = 9;
+        double bestDist = Double.MAX_VALUE;
+        float ripest = 0;
+        for (BlockPos p : soils) {
+            BlockState above = level.getBlockState(p.above());
+            if (above.getBlock() instanceof CropBlock crop) {
+                ripest = Math.max(ripest, crop.getAge(above) / (float) crop.getMaxAge());
+            }
+            if (unreachable.contains(p)) continue;
+            int task = farmTask(level, p, seeds);
+            if (task < 0 || task > bestTask) continue;
+            double dist = p.distSqr(bot.blockPosition());
+            if (task < bestTask || dist < bestDist) {
+                farmTarget = p;
+                bestTask = task;
+                bestDist = dist;
+            }
+        }
+        if (!seeds && !warnedSeeds) {
+            warnedSeeds = true;
+            BotMod.tell(bot, "thiếu hạt giống, hãy bỏ hạt lúa, cà rốt, khoai tây hoặc củ dền vào kho");
+        }
+        if (farmTarget != null) { job = "Nông Dân: đang làm ruộng"; return; }
+        // cây càng gần chín thì kiểm tra càng sớm: từ 30 giây đến 5 phút
+        idleWait = Math.max(600, Math.min(6000, (int) ((1 - ripest) * 6000)));
+        job = "Nông Dân: kiểm tra lại sau " + idleWait / 20 + " giây";
+        unreachable.clear();
+    }
+
+    private void report(String message) {
+        if (message.equals(lastReport)) return;
+        lastReport = message;
+        BotMod.tell(bot, message);
+    }
+
+    /** Cây cần ánh sáng 9 trở lên; đuốc chiếu đủ trong khoảng cách 5 ô (đếm theo ô). */
+    private void checkLight(ServerLevel level, List<BlockPos> soils, List<BlockPos> field) {
+        reserved.clear();
+        List<BlockPos> dark = new ArrayList<>();
+        for (BlockPos p : field) {
+            if (level.getBrightness(LightLayer.BLOCK, p.above()) < 9) dark.add(p.above());
+        }
+        if (field.isEmpty()) return;
+        if (dark.isEmpty()) { report("ruộng đủ điều kiện trồng cây (đủ nước và ánh sáng)"); return; }
+        List<String> spots = new ArrayList<>();
+        int total = dark.size();
+        while (!dark.isEmpty() && spots.size() < 8) {
+            BlockPos best = null;
+            int bestCount = 0;
+            for (BlockPos p : soils) {
+                BlockPos torch = p.above();
+                if (!level.getBlockState(torch).isAir() || !Blocks.TORCH.defaultBlockState().canSurvive(level, torch)) {
+                    continue;
+                }
+                int count = 0;
+                for (BlockPos cell : dark) if (cell.distManhattan(torch) <= 5) count++;
+                if (count > bestCount) { best = torch; bestCount = count; }
+            }
+            if (best == null) break;
+            BlockPos chosen = best;
+            dark.removeIf(cell -> cell.distManhattan(chosen) <= 5);
+            reserved.add(chosen.below()); // chừa ô đất này, không cuốc
+            spots.add("(" + chosen.toShortString() + ")");
+        }
+        if (spots.isEmpty()) spots.add("(" + dark.get(dark.size() / 2).above(2).toShortString() + ") dùng đèn treo");
+        report("ruộng thiếu sáng ở " + total + " ô (cây ngừng lớn ban đêm). Đặt đuốc tại: " + String.join(", ", spots));
     }
 
     private void doFarm(ServerLevel level, BlockPos p, int task) {
-        BlockState state = level.getBlockState(p);
-        if (task == 0) { // thu hoạch
-            Block crop = state.getBlock();
+        if (task == 0) { // thu hoạch, nhớ loại cây để trồng lại
+            Block crop = level.getBlockState(p.above()).getBlock();
             swing();
-            if (bot.gameMode.destroyBlock(p)) {
-                lastCrop.put(p.below(), crop);
-                drops.put(p.immutable(), 12);
+            if (bot.gameMode.destroyBlock(p.above())) {
+                lastCrop.put(p, crop);
+                drops.put(p.above(), 12);
             }
-        } else if (task == 1) { // gieo, ưu tiên đúng loại vừa thu hoạch
+        } else if (task == 1) {
             Block old = lastCrop.get(p);
             Predicate<ItemStack> same = s -> isSeed(s) && Block.byItem(s.getItem()) == old;
             if (old != null && Tools.count(bot, same) == 0) Storage.fetch(bot, same, 16);
@@ -1030,24 +1128,12 @@ public class Brain {
                 swing();
                 break;
             }
-        } else if (task == 2) { // cuốc đất
+        } else if (task == 2) {
             if (!Tools.equipHoe(bot)) { finish("không có cuốc và không đủ nguyên liệu để chế"); return; }
+            if (!level.getBlockState(p.above()).isAir()) level.destroyBlock(p.above(), true);
             level.setBlockAndUpdate(p, Blocks.FARMLAND.defaultBlockState());
             bot.getMainHandItem().hurtAndBreak(1, bot, EquipmentSlot.MAINHAND);
             swing();
-        } else if (task == 3) { // đổ nước
-            if (Tools.count(bot, s -> s.is(Items.WATER_BUCKET)) == 0) {
-                Storage.fetch(bot, s -> s.is(Items.WATER_BUCKET), 1);
-            }
-            var items = bot.getInventory().getNonEquipmentItems();
-            for (int i = 0; i < items.size(); i++) {
-                if (!items.get(i).is(Items.WATER_BUCKET)) continue;
-                Tools.hold(bot, i);
-                swing();
-                level.setBlockAndUpdate(p, Blocks.WATER.defaultBlockState());
-                items.set(0, new ItemStack(Items.BUCKET));
-                break;
-            }
         }
     }
 

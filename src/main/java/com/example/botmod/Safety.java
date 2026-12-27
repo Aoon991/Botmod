@@ -20,7 +20,9 @@ public final class Safety {
     /** Số khối trong túi; sắp hết thì lấy ngay từ kho chung. */
     public static int blocks(BotPlayer bot) {
         int have = Tools.count(bot, Safety::isBuilding);
-        if (have < 4 && Storage.fetch(bot, Safety::isBuilding, 64 - have)) {
+        if (have < 4 && bot.brain.lastRestock != bot.tickCount) { // tối đa 1 lần mỗi tick
+            bot.brain.lastRestock = bot.tickCount;
+            Storage.fetch(bot, Safety::isBuilding, 64 - have);
             have = Tools.count(bot, Safety::isBuilding);
         }
         return have;

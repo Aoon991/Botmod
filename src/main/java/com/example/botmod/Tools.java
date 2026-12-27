@@ -38,11 +38,13 @@ public final class Tools {
                 : state.is(BlockTags.MINEABLE_WITH_SHOVEL) ? ItemTags.SHOVELS : null;
         if (kind != null) {
             int best = find(bot, kind, state);
-            if (best < 0 && Storage.fetch(bot, s -> s.is(kind) && healthy(s) && works(s, state), 1)) {
+            boolean search = bot.tickCount >= bot.brain.noToolUntil.getOrDefault(kind, 0);
+            if (best < 0 && search && Storage.fetch(bot, s -> s.is(kind) && healthy(s) && works(s, state), 1)) {
                 best = find(bot, kind, state);
             }
-            if (best < 0 && craft(bot, kind, state)) best = find(bot, kind, state);
+            if (best < 0 && search && craft(bot, kind, state)) best = find(bot, kind, state);
             if (best >= 0) { hold(bot, best); return true; }
+            if (search) bot.brain.noToolUntil.put(kind, bot.tickCount + 100);
         }
         // Không có công cụ tốt: dùng tay, cất công cụ sắp hỏng đi
         var items = bot.getInventory().getNonEquipmentItems();

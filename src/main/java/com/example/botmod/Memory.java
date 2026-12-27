@@ -51,11 +51,17 @@ public final class Memory {
         return server.getWorldPath(LevelResource.ROOT).resolve("botmod.json");
     }
 
+    private static String last; // nội dung đã ghi, để không ghi lại khi không đổi
+
     public static void write(MinecraftServer server, Saved saved) {
         try {
+            String json = new Gson().toJson(saved);
+            String key = file(server) + json;
+            if (key.equals(last) && Files.exists(file(server))) return;
             Path temp = file(server).resolveSibling("botmod.json.tmp");
-            Files.writeString(temp, new Gson().toJson(saved));
+            Files.writeString(temp, json);
             Files.move(temp, file(server), StandardCopyOption.REPLACE_EXISTING);
+            last = key;
         } catch (Exception e) {
             LoggerFactory.getLogger("botmod").error("Không lưu được dữ liệu bot", e);
         }

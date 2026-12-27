@@ -282,8 +282,8 @@ public class BotScreen extends Screen {
                 button("Làm Ngư Dân", 0, 130, 310, () -> act("cauca", ""));
             }
             case 2 -> {
-                text(0, 102, "Đặt khu vực gồm cả lớp đất và lớp cây phía trên.");
-                text(0, 114, "Kho chung cần: hạt giống, xô nước, cuốc (hoặc vật liệu).");
+                text(0, 102, "Đặt khu vực trùm lên lớp đất, có sẵn ô nước.");
+                text(0, 114, "Kho hoặc túi cần: hạt giống, cuốc (hoặc vật liệu).");
                 button("Làm Nông Dân", 0, 130, 310, () -> act("nongdan", ""));
                 field(0, 160, b -> "Khu vực: " + b.area());
             }

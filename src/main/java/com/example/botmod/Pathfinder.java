@@ -25,7 +25,7 @@ public final class Pathfinder {
         ServerLevel level = bot.level();
         if (bot.brain.farming()) return false; // nông dân không đào phá ruộng
         Area area = bot.brain.area;
-        if (area == null || !area.contains(level, p) || !level.getFluidState(p).isEmpty()) return false;
+        if (area == null || bot.brain.cannotDig.contains(p) || !area.contains(level, p) || !level.getFluidState(p).isEmpty()) return false;
         BlockState s = level.getBlockState(p);
         boolean natural = s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
                 || s.is(BlockTags.DIRT) || s.is(Blocks.GRASS_BLOCK) || s.is(BlockTags.SAND)
@@ -43,7 +43,7 @@ public final class Pathfinder {
 
     public static List<Step> find(BotPlayer bot, BlockPos target, double reach) {
         List<Step> way = search(bot, target, reach, false); // ưu tiên đường có sẵn
-        if (way != null || bot.brain.farming()) return way;
+        if (way != null || bot.brain.farming() || Safety.blocks(bot) == 0) return way;
         return search(bot, target, reach, true);             // hết cách mới đặt khối
     }
 
