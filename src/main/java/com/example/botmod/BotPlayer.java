@@ -22,6 +22,7 @@ public class BotPlayer extends ServerPlayer {
     @Override
     public void die(DamageSource source) {
         if (Storage.ready) {
+            Storage.collectXp(this);
             for (ItemStack stack : getInventory().getNonEquipmentItems()) Storage.add(stack);
             for (EquipmentSlot slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST,
                     EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND}) {

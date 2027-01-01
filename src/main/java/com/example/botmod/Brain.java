@@ -20,6 +20,8 @@ import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -38,10 +40,7 @@ public class Brain {
     private boolean digAll, fishing, farming, patient;
     private int idleWait;
     private BlockPos farmTarget;
-    private boolean warnedSeeds;
-    private String lastReport;
-    private int lightReport;
-    private final Set<BlockPos> reserved = new HashSet<>(); // ô đất chừa lại để đặt đuốc
+    private boolean warnedSeeds, hasSeeds;
     private final Map<BlockPos, Block> lastCrop = new HashMap<>();
     public final Set<BlockPos> sealed = new HashSet<>();   // khối lấp nước/lava, sẽ đào lại
     private final Map<BlockPos, Integer> drops = new HashMap<>(); // chỗ vừa đào, chờ gom đồ
@@ -133,6 +132,28 @@ public class Brain {
                 || s.is(ItemTags.SWORDS) || s.is(Items.FISHING_ROD);
     }
 
+    private static boolean hasMending(ItemStack s) {
+        return s.getEnchantments().keySet().stream()
+                .anyMatch(h -> h.getRegisteredName().equals("minecraft:mending"));
+    }
+
+    /** Đồ có Mending còn dưới 10 độ bền: dùng EXP chung sửa đầy (1 điểm = 2 độ bền). */
+    private void mend() {
+        if (!Storage.ready) return;
+        ItemStack[] held = {bot.getMainHandItem(), bot.getOffhandItem()};
+        List<ItemStack> candidatesToMend = new ArrayList<>(Arrays.asList(held));
+        for (ItemStack s : bot.getInventory().getNonEquipmentItems()) if (isTool(s)) candidatesToMend.add(s);
+        for (ItemStack s : candidatesToMend) {
+            if (s.isEmpty() || !s.isDamageableItem() || Tools.healthy(s) || !hasMending(s)) continue;
+            int cost = (s.getDamageValue() + 1) / 2;
+            if (Storage.xp < cost) continue; // chưa đủ EXP: không sửa dở dang
+            Storage.xp -= cost;
+            s.setDamageValue(0);
+            noToolUntil.clear();
+            BotMod.tell(bot, "đã sửa " + s.getHoverName().getString() + " bằng " + cost + " EXP chung");
+        }
+    }
+
     /** Công cụ sắp hỏng: loại thường thì ghép hai cái, loại phù phép thì nhờ người chơi sửa. */
     private void maintainTools() {
         var items = bot.getInventory().getNonEquipmentItems();
@@ -156,7 +177,7 @@ public class Brain {
                 if (other.isEmpty() || !partner.test(other)) continue;
                 int max = worn.getMaxDamage();
                 int left = Math.min(max, (max - worn.getDamageValue()) + (max - other.getDamageValue()) + max / 20);
-                ItemStack merged = new ItemStack(worn.getItem());
+                ItemStack merged = worn.copy(); // giữ tên đã đặt
                 merged.setDamageValue(max - left);
                 other.shrink(1);
                 items.set(i, merged);
@@ -337,8 +358,8 @@ public class Brain {
             target = null;
             return false;
         }
-        holdWeapon();
-        equipShield();
+        if (fightTicks % 20 == 1) equipShield();
+        holdWeapon(fightTicks % 20 == 1);
         if (bot.distanceTo(threat) <= 3 && bot.hasLineOfSight(threat)) {
             path.clear();
             bot.setSprinting(false);
@@ -362,8 +383,8 @@ public class Brain {
         return true;
     }
 
-    private void holdWeapon() {
-        if (Tools.count(bot, s -> s.is(ItemTags.SWORDS)) == 0) {
+    private void holdWeapon(boolean fetch) {
+        if (fetch && Tools.count(bot, s -> s.is(ItemTags.SWORDS)) == 0) {
             Storage.fetch(bot, s -> s.is(ItemTags.SWORDS) && Tools.healthy(s), 1);
         }
         var items = bot.getInventory().getNonEquipmentItems();
@@ -462,6 +483,8 @@ public class Brain {
         wanted = null;
         farming = patient = replant = false;
         overhead.clear();
+        dismantling = false;
+        stuck.clear();
         candidates.clear();
         noToolUntil.clear();
         cannotDig.clear();
@@ -469,9 +492,7 @@ public class Brain {
         farmTarget = null;
         idleWait = 0;
         warnedSeeds = false;
-        lastReport = null;
-        lightReport = 0;
-        reserved.clear();
+
         threat = null;
         bot.stopUsingItem();
         warnedNoTool = false;
@@ -497,8 +518,10 @@ public class Brain {
 
     public void tick() {
         bot.setOnGround(true);
+        if (bot.tickCount % 20 == 11) { mend(); Storage.collectXp(bot); }
         turn();
         collectDrops();
+        if (bot.tickCount % 10 == 7) closeDoors();
         if (autoArmor && bot.tickCount % 20 == 5) wearArmor();
         survive();
         if (eating()) return;
@@ -509,6 +532,15 @@ public class Brain {
         if (bot.tickCount % 100 == 13) maintainTools();
         if (bot.tickCount % 10 == 4 && mining()) fillFluid();
         if (bot.tickCount % 40 == 3 && wanted != null) placeTorch();
+        // Ngư Dân, Nông Dân: còn giàn đỡ sót lại thì dọn khi đang ở chỗ làm
+        if (fishing || farming) {
+            if (!dismantling && bot.tickCount % 100 == 50 && path.isEmpty()
+                    && (farming || Pathfinder.inReach(Pathfinder.feet(bot), fishSpot))) startDismantle();
+            if (dismantling) {
+                if (!dismantle()) { dismantling = false; path.clear(); }
+                return;
+            }
+        }
         if (fishing) { tickFish(); return; }
         if (farming) { tickFarm(); return; }
         if (bot.tickCount % 20 == 0) plantSaplings();
@@ -520,13 +552,22 @@ public class Brain {
             }
             return;
         }
-        if (remaining <= 0) { finish("đã làm xong: " + job); return; }
+        if (dismantling) {
+            if (!dismantle()) { dismantling = false; target = null; path.clear(); }
+            return;
+        }
+        if (remaining <= 0) {
+            if (startDismantle()) return; // dọn giàn trước khi nghỉ
+            finish("đã làm xong: " + job);
+            return;
+        }
         ServerLevel level = bot.level();
         if (area == null || area.level() != level) { finish("tôi không ở cùng thế giới với khu vực"); return; }
         if (target == null || !isTarget(level, target)) {
             path.clear();
             target = mining() ? overheadBlock(level) : null;
             if (target == null) target = search(level);
+            if ((target == null || leaving(target)) && startDismantle()) return;
             if (target == null && !patient && !retried && !unreachable.isEmpty()) {
                 retried = true;       // rà lại một lượt những khối đã bỏ qua
                 unreachable.clear();
@@ -542,7 +583,7 @@ public class Brain {
                     : "còn " + unreachable.size() + " khối tôi không tới hoặc không đào được");
             return;
         }
-        if (Pathfinder.inReach(bot.blockPosition(), target) && path.isEmpty()) {
+        if (Pathfinder.inReach(Pathfinder.feet(bot), target) && path.isEmpty()) {
             if (!Safety.secure(bot, target)) { unreachable.add(target); target = null; return; }
             if (mine(target)) { if (!overhead.remove(target)) remaining--; target = null; }
             return;
@@ -599,11 +640,31 @@ public class Brain {
         return true;
     }
 
+    private final Set<BlockPos> openedDoors = new HashSet<>();
+
+    private void open(ServerLevel level, BlockPos p, boolean value) {
+        BlockState st = level.getBlockState(p);
+        if (!Pathfinder.openable(st) || st.getValue(BlockStateProperties.OPEN) == value) return;
+        level.setBlock(p, st.setValue(BlockStateProperties.OPEN, value), 10);
+        if (value) openedDoors.add(p.immutable());
+    }
+
+    /** Đi qua rồi thì đóng cửa lại. */
+    private void closeDoors() {
+        for (var it = openedDoors.iterator(); it.hasNext(); ) {
+            BlockPos p = it.next();
+            if (p.distSqr(bot.blockPosition()) <= 6) continue;
+            open(bot.level(), p, false);
+            it.remove();
+        }
+    }
+
     private void walk() {
         ServerLevel level = bot.level();
         Pathfinder.Step step = path.peek();
         if (step == null) return;
         for (BlockPos cell : step.clear()) {
+            open(level, cell, true);
             if (Pathfinder.passable(level, cell)) continue;
             if (!Pathfinder.diggable(bot, cell) || !Safety.secure(bot, cell)) { path.clear(); return; }
             mine(cell);
@@ -611,7 +672,7 @@ public class Brain {
         }
         BlockPos floor = step.pos().below();
         if (level.getBlockState(floor).getCollisionShape(level, floor).isEmpty()) {
-            if (floor.equals(bot.blockPosition()) && step.pos().getX() == floor.getX()
+            if (floor.equals(Pathfinder.feet(bot)) && step.pos().getX() == floor.getX()
                     && step.pos().getZ() == floor.getZ()) { // nhảy lên rồi đặt khối dưới chân
                 Vec3 up = Vec3.atBottomCenterOf(step.pos());
                 aim(Vec3.atCenterOf(floor));
@@ -643,9 +704,12 @@ public class Brain {
             aiming = true;
         }
         if (jumpStep != step) jumpFrom = null;
-        if (jumpFrom == null && to.y - from.y > 0.01) { jumpFrom = from; jumpStep = step; jumpT = 0; }
+        boolean climbing = flat < 0.05 && level.getBlockState(bot.blockPosition()).getBlock() instanceof LadderBlock;
+        if (jumpFrom == null && !climbing && to.y - from.y > 0.6) { jumpFrom = from; jumpStep = step; jumpT = 0; }
         Vec3 next;
-        if (jumpFrom != null) { // nhảy lên bậc theo đường cong
+        if (climbing) { // trèo thang
+            next = new Vec3(to.x, from.y + Math.max(-0.15, Math.min(0.15, to.y - from.y)), to.z);
+        } else if (jumpFrom != null) { // nhảy lên bậc theo đường cong
             jumpT = Math.min(1, jumpT + 1f / 7);
             double h = Math.pow(jumpT, 1.5);
             next = new Vec3(Mth.lerp(h, jumpFrom.x, to.x),
@@ -674,7 +738,7 @@ public class Brain {
     private boolean mine(BlockPos pos) {
         ServerLevel level = bot.level();
         BlockState state = level.getBlockState(pos);
-        BlockPos feet = bot.blockPosition();
+        BlockPos feet = Pathfinder.feet(bot);
         if (pos.getX() == feet.getX() && pos.getZ() == feet.getZ() && pos.getY() < feet.getY()
                 && !safeBelow(level, pos)) {
             Safety.seal(bot, pos.below()); // lót nền trước khi đào dưới chân
@@ -769,7 +833,7 @@ public class Brain {
         for (var it = toPlant.entrySet().iterator(); it.hasNext(); ) {
             var spot = it.next();
             BlockPos p = spot.getKey();
-            if (!replant || area == null || !area.contains(level, p) || !Pathfinder.inReach(bot.blockPosition(), p)
+            if (!replant || area == null || !area.contains(level, p) || !Pathfinder.inReach(Pathfinder.feet(bot), p)
                     || !level.getBlockState(p).canBeReplaced()) continue;
             Predicate<ItemStack> same = s -> itemPath(s).equals(spot.getValue());
             if (Tools.count(bot, same) == 0) Storage.fetch(bot, same, 8);
@@ -792,7 +856,7 @@ public class Brain {
 
     private void tickFish() {
         ServerLevel level = bot.level();
-        if (!Pathfinder.inReach(bot.blockPosition(), fishSpot) || !path.isEmpty()) {
+        if (!Pathfinder.inReach(Pathfinder.feet(bot), fishSpot) || !path.isEmpty()) {
             if (path.isEmpty() && !plan(level, fishSpot)) { finish("không quay lại được chỗ câu"); return; }
             walk();
             return;
@@ -946,12 +1010,70 @@ public class Brain {
                 it.remove();
                 continue;
             }
-            if (p.getY() < bot.blockPosition().getY() || !Pathfinder.inReach(bot.blockPosition(), p)) continue;
+            if (p.getY() < bot.blockPosition().getY() || !Pathfinder.inReach(Pathfinder.feet(bot), p)) continue;
             if (!Tools.equip(bot, state)) { it.remove(); continue; }
             if (mine(p)) { it.remove(); placed.remove(p); }
             return true;
         }
         return false;
+    }
+
+    private boolean dismantling;
+    private final Set<BlockPos> stuck = new HashSet<>(); // khối giàn đỡ chưa phá được
+
+    public boolean dismantling() { return dismantling; }
+
+    private boolean startDismantle() {
+        if (scaffold.stream().noneMatch(p -> !stuck.contains(p) && bot.level().hasChunkAt(p))) return false;
+        dismantling = true;
+        target = null;
+        path.clear();
+        return true;
+    }
+
+    /** Còn đang leo tiếp ngay tại chỗ thì giữ giàn, đi chỗ khác thì dỡ trước. */
+    private boolean leaving(BlockPos next) {
+        BlockPos feet = bot.blockPosition();
+        if (Pathfinder.inReach(feet, next)) return false;
+        return !(next.getY() > feet.getY() && Math.abs(next.getX() - feet.getX()) <= 2
+                && Math.abs(next.getZ() - feet.getZ()) <= 2);
+    }
+
+    /** Phá lần lượt các khối đã đặt, từ cao xuống thấp. Trả về false khi đã dọn xong. */
+    private boolean dismantle() {
+        ServerLevel level = bot.level();
+        scaffold.removeIf(p -> level.hasChunkAt(p)
+                && (level.getBlockState(p).isAir() || !level.getBlockState(p).getFluidState().isEmpty()));
+        BlockPos feet = Pathfinder.feet(bot), top = null;
+        for (BlockPos p : scaffold) {
+            if (stuck.contains(p) || !level.hasChunkAt(p)) continue;
+            if (top == null || p.getY() > top.getY()
+                    || p.getY() == top.getY() && p.distSqr(feet) < top.distSqr(feet)) top = p;
+        }
+        if (top == null) return false;
+        boolean under = top.equals(feet.below());
+        if (under || path.isEmpty() && Pathfinder.inReach(feet, top)) {
+            if (under && !safeBelow(level, top) || !Tools.equip(bot, level.getBlockState(top))) {
+                stuck.add(top);
+                return true;
+            }
+            path.clear();
+            if (mine(top)) {
+                scaffold.remove(top);
+                placed.remove(top);
+                if (under) { // tụt xuống đúng chỗ khối vừa phá
+                    Vec3 down = Vec3.atBottomCenterOf(top);
+                    bot.setPos(down.x, down.y, down.z);
+                }
+            }
+            return true;
+        }
+        if (path.isEmpty() && !plan(level, top)) {
+            stuck.add(top);
+            return true;
+        }
+        walk();
+        return true;
     }
 
     // ---------- Nông Dân ----------
@@ -985,21 +1107,25 @@ public class Brain {
         BlockState above = level.getBlockState(p.above());
         if (above.getBlock() instanceof CropBlock crop) return crop.isMaxAge(above) ? 0 : -1;
         if (state.is(Blocks.FARMLAND)) return seeds && above.isAir() ? 1 : -1;
-        return !reserved.contains(p) && open(level, p.above()) && hasWater(level, p) ? 2 : -1;
+        return open(level, p.above()) && hasWater(level, p) ? 2 : -1;
     }
 
     private void tickFarm() {
         ServerLevel level = bot.level();
         if (area == null || area.level() != level) { finish("Nông Dân cần khu vực trong thế giới này"); return; }
         if (idleWait > 0) { idleWait--; return; }
-        boolean seeds = Tools.count(bot, Brain::isSeed) > 0 || Storage.ALL.stream().anyMatch(e -> isSeed(e.item));
+        if (farmTarget == null || bot.tickCount % 20 == 0) { // không cần lục kho mỗi tick
+            hasSeeds = Tools.count(bot, Brain::isSeed) > 0 || Storage.ALL.stream().anyMatch(e -> isSeed(e.item));
+        }
+        boolean seeds = hasSeeds;
         if (farmTarget == null) { survey(level, seeds); return; }
         int task = farmTask(level, farmTarget, seeds);
         if (task < 0) { farmTarget = null; path.clear(); return; }
-        if (!Pathfinder.inReach(bot.blockPosition(), farmTarget) || !path.isEmpty()) {
+        if (!Pathfinder.goal(bot, Pathfinder.feet(bot), farmTarget, 4.5) || !path.isEmpty()) {
             if (path.isEmpty() && !plan(level, farmTarget)) {
                 unreachable.add(farmTarget);
                 farmTarget = null;
+                pause = 20;
                 return;
             }
             walk();
@@ -1012,42 +1138,29 @@ public class Brain {
         pause = 4;
     }
 
-    /** Xem lại cả khu ruộng: nước, ánh sáng, việc cần làm, và bao lâu nữa kiểm tra tiếp. */
+    /** Xem lại cả khu ruộng: việc cần làm, và bao lâu nữa kiểm tra tiếp. */
     private void survey(ServerLevel level, boolean seeds) {
-        List<BlockPos> soils = new ArrayList<>(), field = new ArrayList<>();
-        boolean water = false;
+        List<BlockPos> soils = new ArrayList<>();
         for (BlockPos p : BlockPos.betweenClosed(area.min().below(), area.max())) {
             if (!level.hasChunkAt(p)) continue;
             BlockState state = level.getBlockState(p);
-            if (state.is(Blocks.WATER)) water = true;
             if (soil(state)) soils.add(p.immutable());
-        }
-        for (BlockPos p : soils) if (hasWater(level, p)) field.add(p);
-        if (!water && field.isEmpty()) {
-            BlockPos c = new BlockPos((area.min().getX() + area.max().getX()) / 2, area.min().getY(),
-                    (area.min().getZ() + area.max().getZ()) / 2);
-            job = "Nông Dân: chờ bạn đặt nước";
-            report("ruộng chưa có ô nước, nhờ bạn đặt giúp. Gợi ý giữa khu vực: " + c.toShortString()
-                    + " (ngang mặt đất)");
-            idleWait = 200;
-            return;
-        }
-        if (lightReport == 0 || bot.tickCount - lightReport >= 200) {
-            lightReport = bot.tickCount;
-            checkLight(level, soils, field);
         }
         int bestTask = 9;
         double bestDist = Double.MAX_VALUE;
         float ripest = 0;
+        boolean growing = false;
         for (BlockPos p : soils) {
             BlockState above = level.getBlockState(p.above());
             if (above.getBlock() instanceof CropBlock crop) {
+                growing = true;
                 ripest = Math.max(ripest, crop.getAge(above) / (float) crop.getMaxAge());
             }
             if (unreachable.contains(p)) continue;
             int task = farmTask(level, p, seeds);
             if (task < 0 || task > bestTask) continue;
-            double dist = p.distSqr(bot.blockPosition());
+            double floors = p.getY() + 1 - bot.blockPosition().getY();
+            double dist = p.distSqr(bot.blockPosition()) + 100 * floors * floors; // ưu tiên tầng đang đứng
             if (task < bestTask || dist < bestDist) {
                 farmTarget = p;
                 bestTask = task;
@@ -1060,48 +1173,10 @@ public class Brain {
         }
         if (farmTarget != null) { job = "Nông Dân: đang làm ruộng"; return; }
         // cây càng gần chín thì kiểm tra càng sớm: từ 30 giây đến 5 phút
-        idleWait = Math.max(600, Math.min(6000, (int) ((1 - ripest) * 6000)));
+        // chưa có cây nào (chờ nước, hạt): xem lại sau 10 giây
+        idleWait = growing ? Math.max(600, Math.min(6000, (int) ((1 - ripest) * 6000))) : 200;
         job = "Nông Dân: kiểm tra lại sau " + idleWait / 20 + " giây";
         unreachable.clear();
-    }
-
-    private void report(String message) {
-        if (message.equals(lastReport)) return;
-        lastReport = message;
-        BotMod.tell(bot, message);
-    }
-
-    /** Cây cần ánh sáng 9 trở lên; đuốc chiếu đủ trong khoảng cách 5 ô (đếm theo ô). */
-    private void checkLight(ServerLevel level, List<BlockPos> soils, List<BlockPos> field) {
-        reserved.clear();
-        List<BlockPos> dark = new ArrayList<>();
-        for (BlockPos p : field) {
-            if (level.getBrightness(LightLayer.BLOCK, p.above()) < 9) dark.add(p.above());
-        }
-        if (field.isEmpty()) return;
-        if (dark.isEmpty()) { report("ruộng đủ điều kiện trồng cây (đủ nước và ánh sáng)"); return; }
-        List<String> spots = new ArrayList<>();
-        int total = dark.size();
-        while (!dark.isEmpty() && spots.size() < 8) {
-            BlockPos best = null;
-            int bestCount = 0;
-            for (BlockPos p : soils) {
-                BlockPos torch = p.above();
-                if (!level.getBlockState(torch).isAir() || !Blocks.TORCH.defaultBlockState().canSurvive(level, torch)) {
-                    continue;
-                }
-                int count = 0;
-                for (BlockPos cell : dark) if (cell.distManhattan(torch) <= 5) count++;
-                if (count > bestCount) { best = torch; bestCount = count; }
-            }
-            if (best == null) break;
-            BlockPos chosen = best;
-            dark.removeIf(cell -> cell.distManhattan(chosen) <= 5);
-            reserved.add(chosen.below()); // chừa ô đất này, không cuốc
-            spots.add("(" + chosen.toShortString() + ")");
-        }
-        if (spots.isEmpty()) spots.add("(" + dark.get(dark.size() / 2).above(2).toShortString() + ") dùng đèn treo");
-        report("ruộng thiếu sáng ở " + total + " ô (cây ngừng lớn ban đêm). Đặt đuốc tại: " + String.join(", ", spots));
     }
 
     private void doFarm(ServerLevel level, BlockPos p, int task) {

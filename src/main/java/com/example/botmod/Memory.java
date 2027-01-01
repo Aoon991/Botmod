@@ -20,6 +20,7 @@ public final class Memory {
         public List<SavedBot> bots = new ArrayList<>();
         public List<SavedItem> items = new ArrayList<>();
         public List<String> noPickup = new ArrayList<>();
+        public long xp;
     }
     public static class SavedItem {
         public JsonElement stack;

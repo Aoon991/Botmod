@@ -184,6 +184,24 @@ public class BotMod implements ModInitializer {
                 }
             }
             reply(me, "Đã đưa vào kho " + total);
+        } else if (a[0].equals("khoexp") && a.length == 3 && (a[2].equals("het") || a[2].matches("\\d{1,4}"))) {
+            int have = Storage.points(me);
+            boolean all = a[2].equals("het");
+            if (a[1].equals("gui")) {
+                int keepLevel = all ? 0 : Math.max(0, me.experienceLevel - Integer.parseInt(a[2]));
+                int keep = all ? 0 : Math.min(have, Storage.pointsFor(keepLevel));
+                Storage.xp += have - keep;
+                me.setExperienceLevels(all ? 0 : keepLevel);
+                me.setExperiencePoints(0);
+                reply(me, "Đã gửi " + (have - keep) + " EXP vào kho chung");
+            } else {
+                long need = all ? Storage.xp
+                        : Math.max(0, Storage.pointsFor(me.experienceLevel + Integer.parseInt(a[2])) - have);
+                int give = (int) Math.min(Math.min(need, Storage.xp), 1_000_000_000L);
+                Storage.xp -= give;
+                me.giveExperiencePoints(give);
+                reply(me, "Đã lấy " + give + " EXP từ kho chung");
+            }
         } else if (a[0].equals("khotudong")) {
             if (!Storage.NO_PICKUP.remove(me.getStringUUID())) Storage.NO_PICKUP.add(me.getStringUUID());
         }
@@ -224,7 +242,7 @@ public class BotMod implements ModInitializer {
                 stacks.add(best.item.copy());
                 rows.add(new Net.Row(best.id, group.stream().mapToLong(e -> e.count).sum()));
             }
-            PAGES.put(me.getUUID(), new Net.Page(rows, page, pages, true));
+            PAGES.put(me.getUUID(), new Net.Page(rows, page, pages, true, 0));
         }
         ServerPlayNetworking.send(me, new Net.Items(line, stacks));
     }
@@ -277,7 +295,6 @@ public class BotMod implements ModInitializer {
                 if (b.brain.area == null) reply(me, "Hãy đặt khu vực ruộng trước");
                 else { b.brain.startFarm(); b.brain.order = "nongdan"; reply(me, "Nông Dân bắt đầu làm việc"); }
             }
-            case "layexp" -> giveExp(me, b);
             case "tui" -> {
                 StringBuilder out = new StringBuilder("Túi đồ:");
                 for (ItemStack s : b.getInventory().getNonEquipmentItems()) {
@@ -301,27 +318,11 @@ public class BotMod implements ModInitializer {
                     area == null ? "chưa đặt" : area.min().toShortString() + " -> " + area.max().toShortString(),
                     b.brain.replant, b.getArmorValue(), b.brain.autoArmor, b.experienceLevel));
         });
-        Net.Page page = PAGES.getOrDefault(me.getUUID(), new Net.Page(List.of(), 0, 1, true));
+        Net.Page page = PAGES.getOrDefault(me.getUUID(), new Net.Page(List.of(), 0, 1, true, 0));
         Net.Page stock = new Net.Page(page.rows(), page.page(), page.pages(),
-                !Storage.NO_PICKUP.contains(me.getStringUUID()));
+                !Storage.NO_PICKUP.contains(me.getStringUUID()), Storage.xp);
         String json = new Gson().toJson(new Net.Snapshot(LAST.getOrDefault(me.getUUID(), ""), bots, stock));
         ServerPlayNetworking.send(me, new Net.State(json));
-    }
-
-    /** Tổng điểm kinh nghiệm để đạt một cấp (công thức của game). */
-    private static int pointsFor(int level) {
-        if (level <= 16) return level * level + 6 * level;
-        if (level <= 31) return (int) (2.5 * level * level - 40.5 * level + 360);
-        return (int) (4.5 * level * level - 162.5 * level + 2220);
-    }
-
-    private static void giveExp(ServerPlayer me, BotPlayer b) {
-        int points = pointsFor(b.experienceLevel) + Math.round(b.experienceProgress * b.getXpNeededForNextLevel());
-        if (points <= 0) { reply(me, "Bot chưa có EXP"); return; }
-        b.setExperienceLevels(0);
-        b.setExperiencePoints(0);
-        me.giveExperiencePoints(points);
-        reply(me, "Đã nhận " + points + " điểm EXP từ bot");
     }
 
     private static BlockPos pos(String[] a, int i) {

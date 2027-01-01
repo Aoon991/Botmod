@@ -30,7 +30,7 @@ public final class Net {
 
     public record Info(String name, String job, int hp, int food, String pos, String area, boolean replant, int armor, boolean autoArmor, int xp) {}
     public record Row(long id, long count) {}
-    public record Page(List<Row> rows, int page, int pages, boolean autoPickup) {}
+    public record Page(List<Row> rows, int page, int pages, boolean autoPickup, long xp) {}
     public record Snapshot(String message, List<Info> bots, Page stock) {}
 
     public record Items(String key, List<ItemStack> stacks) implements CustomPacketPayload {

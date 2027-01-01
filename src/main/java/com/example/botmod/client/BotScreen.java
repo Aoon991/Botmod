@@ -18,9 +18,9 @@ import java.util.function.Supplier;
 
 /** Bảng điều khiển. Chỉ dùng nút, ô nhập và dòng chữ có sẵn của game. */
 public class BotScreen extends Screen {
-    private static final String[] TABS = {"Bot", "Khu vực", "Nghề", "Túi đồ", "Kho"};
+    private static final String[] TABS = {"Bot", "Khu vực", "Nghề", "Túi đồ", "Kho", "EXP"};
     private static BotScreen current;
-    private static Net.Snapshot data = new Net.Snapshot("", List.of(), new Net.Page(List.of(), 0, 1, true));
+    private static Net.Snapshot data = new Net.Snapshot("", List.of(), new Net.Page(List.of(), 0, 1, true, 0));
     private static int tab = 0;
     private static String selected = "";
     // giữ nội dung đã nhập khi đổi tab hoặc đóng bảng
@@ -129,7 +129,7 @@ public class BotScreen extends Screen {
         left = width / 2 - 155;
         for (int i = 0; i < TABS.length; i++) {
             int t = i;
-            button(TABS[i], i * 62, 6, 60, () -> { tab = t; rebuildWidgets(); }).active = i != tab;
+            button(TABS[i], i * 52, 6, 50, () -> { tab = t; rebuildWidgets(); }).active = i != tab;
         }
         button("<", 0, 28, 20, () -> cycle(-1));
         button(">", 290, 28, 20, () -> cycle(1));
@@ -140,7 +140,8 @@ public class BotScreen extends Screen {
             case 1 -> areaTab();
             case 2 -> workTab();
             case 3 -> bagTab();
-            default -> chestTab();
+            case 4 -> chestTab();
+            default -> xpTab();
         }
         label(0, height - 12, () -> data.message());
         refresh();
@@ -211,7 +212,6 @@ public class BotScreen extends Screen {
         field(0, 104, b -> "Việc: " + b.job());
         field(0, 116, b -> "Máu: " + b.hp() + "   Đói: " + b.food() + "/20");
         field(0, 128, b -> "Vị trí: " + b.pos());
-        expButton = button("Lấy EXP", 200, 118, 110, () -> act("layexp", ""));
         field(0, 145, b -> "Giáp: " + b.armor() + " điểm");
         armorButton = button("Tự mặc giáp", 200, 140, 110, () -> act("giap", ""));
         for (int i = 0; i < 5; i++) {
@@ -323,6 +323,25 @@ public class BotScreen extends Screen {
 
     private void bagTab() {
         field(0, 52, b -> "Chỉ xem. Bấm chuột vào bot để lấy/thêm đồ.");
+    }
+
+    private static String levels = "5";
+
+    private void xpTab() {
+        label(0, 56, () -> "EXP chung: " + data.stock().xp() + " điểm");
+        label(0, 70, () -> "Cấp hiện tại của bạn: " + minecraft.player.experienceLevel);
+        text(0, 95, "Số cấp:");
+        box(50, 90, 60, levels, "Số cấp", v -> levels = v);
+        button("Lấy số cấp này", 0, 116, 153, () -> xp("lay", levels.trim()));
+        button("Gửi số cấp này", 157, 116, 153, () -> xp("gui", levels.trim()));
+        button("Lấy hết", 0, 138, 153, () -> xp("lay", "het"));
+        button("Gửi hết EXP của tôi", 157, 138, 153, () -> xp("gui", "het"));
+        text(0, 166, "EXP bot kiếm được tự vào đây.");
+        text(0, 178, "Đồ Mending dưới 10 độ bền được bot sửa bằng EXP này.");
+    }
+
+    private void xp(String way, String amount) {
+        if (!amount.isEmpty()) stock("khoexp " + way + " " + amount);
     }
 
     private static String shortCount(long n) {

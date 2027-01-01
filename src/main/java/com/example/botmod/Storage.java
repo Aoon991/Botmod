@@ -30,6 +30,30 @@ public final class Storage {
     private static long nextId = 1;
     public static boolean ready = false; // chỉ nhận đồ khi đã đọc file xong
 
+    // ---------- EXP chung ----------
+    public static long xp = 0;
+
+    /** Tổng điểm kinh nghiệm để đạt một cấp (công thức của game). */
+    public static int pointsFor(int level) {
+        if (level <= 16) return level * level + 6 * level;
+        if (level <= 31) return (int) (2.5 * level * level - 40.5 * level + 360);
+        return (int) (4.5 * level * level - 162.5 * level + 2220);
+    }
+
+    public static int points(Player p) {
+        return pointsFor(p.experienceLevel) + Math.round(p.experienceProgress * p.getXpNeededForNextLevel());
+    }
+
+    /** Chuyển toàn bộ EXP của bot vào kho chung. */
+    public static void collectXp(ServerPlayer bot) {
+        if (!ready) return;
+        int points = points(bot);
+        if (points <= 0) return;
+        xp += points;
+        bot.setExperienceLevels(0);
+        bot.setExperiencePoints(0);
+    }
+
     public static void add(ItemStack stack) { add(stack, stack.getCount()); stack.setCount(0); }
 
     private static void add(ItemStack stack, long amount) {
@@ -113,6 +137,7 @@ public final class Storage {
         }
         saved.items.addAll(UNREADABLE);
         saved.noPickup.addAll(NO_PICKUP);
+        saved.xp = xp;
     }
 
     static void load(MinecraftServer server, Memory.Saved saved) {
@@ -124,6 +149,7 @@ public final class Storage {
             else UNREADABLE.add(s);
         }
         NO_PICKUP.addAll(saved.noPickup);
+        xp = saved.xp;
         ready = true;
     }
 
@@ -132,5 +158,6 @@ public final class Storage {
         ALL.clear();
         UNREADABLE.clear();
         NO_PICKUP.clear();
+        xp = 0;
     }
 }
